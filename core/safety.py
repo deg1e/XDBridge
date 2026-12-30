@@ -40,6 +40,10 @@ DANGEROUS_EN = {
  "sed":"edit file contents (with -i it edits in place)","awk":"process text (may write files)","python3":"run Python code (arbitrary operations)",
  "python":"run Python code (arbitrary operations)","bash":"open a shell (arbitrary operations)","sh":"open a shell (arbitrary operations)",
 }
+# Ordinary writes: allowed directly only when read-only is off and every path
+# argument stays inside the workspace. Everything else in DANGEROUS still
+# needs per-command approval even with read-only off.
+WRITE_COMMANDS = {"touch", "mkdir", "cp", "mv"}
 CATASTROPHIC = [r"rm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)", r"mkfs", r"dd\s+.*of=/dev/", r":\(\)\s*\{", r">\s*/dev/sd"]
 META = [";","&&","||","|",">","<","`","$(","\n"]
 # Plaintext-password hard block: never receive passwords. A hit blocks outright (no pending approval); logs keep only the redacted version.
@@ -116,8 +120,16 @@ def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool
         if cmd in ("env","printenv") and len(argv) > 1:
             return Decision("approval", t(lang, "env_leak"), human, argv)
         return Decision("allow", t(lang, "allowlist_readonly"), human, argv)
-    if cfg.read_only and cmd in DANGEROUS and not approved:
-        return Decision("approval", t(lang, "readonly_dangerous"), human, argv)
-    if not approved:
-        return Decision("approval", t(lang, "not_allowlisted"), human, argv)
-    return Decision("allow", t(lang, "approved_once"), human, argv)
+    if approved:
+        return Decision("allow", t(lang, "approved_once"), human, argv)
+    if cmd in WRITE_COMMANDS and not has_meta:
+        if cfg.read_only:
+            return Decision("approval", t(lang, "readonly_dangerous"), human, argv)
+        for a in argv[1:]:
+            if not a.startswith("-") and not _path_ok(a, cfg.workspace_path):
+                return Decision("approval", t(lang, "path_escape"), human, argv)
+        return Decision("allow", t(lang, "write_allowed"), human, argv)
+    if cmd in DANGEROUS:
+        reason = "readonly_dangerous" if cfg.read_only else "dangerous_approval"
+        return Decision("approval", t(lang, reason), human, argv)
+    return Decision("approval", t(lang, "not_allowlisted"), human, argv)

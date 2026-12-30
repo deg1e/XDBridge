@@ -1,5 +1,5 @@
 import argparse, json, sys, time
-from .config import load, save, load_state, save_state, home, system_info, log_dir, effective_language, set_workspace
+from .config import load, save, load_state, save_state, home, system_info, log_dir, effective_language, set_workspace, set_read_only
 from .i18n import detect_language, t
 from . import executor, logger, pair, backup, pending, activity, health, sync
 
@@ -26,6 +26,8 @@ def main(argv=None) -> int:
     h.add_argument("--watch", action="store_true", help="watchdog loop: log state changes and self-heal")
     h.add_argument("--interval", type=int, default=60, help="watch check interval in seconds (minimum 5)")
     sw = sub.add_parser("set-workspace", help="change the workspace (absolute path; created if missing)"); sw.add_argument("path")
+    sr = sub.add_parser("set-readonly", help="toggle read-only mode: on = writes need approval, off = ordinary workspace writes run directly (dangerous commands still need approval)")
+    sr.add_argument("state", choices=["on", "off"])
     sy = sub.add_parser("sync", help="export one JSON snapshot (device/activity/health/pending/recent logs, bilingual) for Muse to push to the Space panel")
     sy.add_argument("-n", "--limit", type=int, default=20, help="recent log entries to include (default 20)")
     a = p.parse_args(argv); cfg = load()
@@ -102,6 +104,14 @@ def main(argv=None) -> int:
                        "source": "user", "decision": "set_workspace", "result": "ok"})
         print(json.dumps({"ok": True, "workspace": result["new"], "previous_workspace": result["old"],
                           "created": result["created"]}, ensure_ascii=False))
+    elif a.cmd == "set-readonly":
+        lang = effective_language(cfg)
+        result = set_read_only(cfg, a.state == "on")
+        message = t(lang, "readonly_changed_on" if result["new"] else "readonly_changed_off")
+        logger.append({"command": f"set-readonly {a.state}", "human": message,
+                       "source": "user", "decision": "set_readonly", "result": "ok"})
+        print(json.dumps({"ok": True, "read_only": result["new"],
+                          "previous_read_only": result["old"], "message": message}, ensure_ascii=False))
     elif a.cmd == "backup": print(json.dumps(backup.backup_before(a.path), ensure_ascii=False))
     elif a.cmd == "backups": print(json.dumps(backup.list_backups(), ensure_ascii=False))
     elif a.cmd == "restore": print(json.dumps(backup.restore(a.backup_path), ensure_ascii=False))

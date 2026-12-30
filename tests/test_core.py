@@ -356,3 +356,44 @@ class SyncExportTest(unittest.TestCase):
             self.assertEqual(main(["sync", "--limit", "5"]), 0)
         data = json.loads(out.getvalue())
         self.assertTrue(data["ok"]); self.assertLessEqual(len(data["recent_logs"]), 5)
+
+class ReadOnlyToggleTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+        from core import pending
+        for x in list(pending.list_pending()): pending.remove(x["id"])
+    def test_toggle_off_allows_ordinary_write_but_not_dangerous(self):
+        import io, json, contextlib
+        from core.cli import main
+        from core.config import load
+        from core import sync
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["set-readonly", "off"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertFalse(data["read_only"]); self.assertTrue(data["previous_read_only"])
+        self.assertFalse(load().read_only)
+        cfg = load()
+        r = executor.run("touch readonly-off.txt", cfg)
+        self.assertTrue(r["ok"], r); self.assertTrue((self.ws / "readonly-off.txt").exists())
+        self.assertEqual(safety.check("rm -rf x", cfg).action, "approval")
+        self.assertEqual(safety.check("rm -rf /", cfg, approved=True).action, "block")
+        self.assertEqual(safety.check("echo fakepass123 | sudo -S apt update", cfg).action, "block")
+        self.assertEqual(safety.check("touch /tmp/outside.txt", cfg).action, "approval")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): main(["status"])
+        self.assertFalse(json.loads(out.getvalue())["read_only"])
+        self.assertFalse(sync.export_sync(cfg)["device"]["read_only"])
+        self.assertTrue(any(e.get("decision") == "set_readonly" for e in logger.read_all()))
+    def test_toggle_on_restores_approval(self):
+        import io, contextlib
+        from core.cli import main
+        from core.config import load
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["set-readonly", "on"]), 0)
+        self.assertTrue(load().read_only)
+        r = executor.run("touch readonly-on.txt", load())
+        self.assertFalse(r["ok"]); self.assertEqual(r["decision"], "approval"); self.assertIn("pending_id", r)
+        self.assertFalse((self.ws / "readonly-on.txt").exists())
+        executor.reject_pending(r["pending_id"])

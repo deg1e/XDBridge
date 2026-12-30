@@ -89,6 +89,13 @@ def set_workspace(cfg: "Config", raw_path: str) -> dict:
     save(cfg)
     return {"old": old, "new": str(target), "created": created}
 
+def set_read_only(cfg: "Config", enabled: bool) -> dict:
+    """Toggle read-only mode and persist it. Returns {old, new}."""
+    old = cfg.read_only
+    cfg.read_only = bool(enabled)
+    save(cfg)
+    return {"old": old, "new": cfg.read_only}
+
 def load_state() -> dict:
     p = state_path()
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}

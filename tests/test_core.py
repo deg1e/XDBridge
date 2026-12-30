@@ -300,3 +300,59 @@ class LogRotationTest(unittest.TestCase):
             logger.append({"command": f"echo size-{i}", "result": "ok", "pad": "x" * 100})
         self.assertGreater(len(logger.archive_paths()), archives_before)
         ok, msg = logger.verify(); self.assertTrue(ok, msg)
+
+class SyncExportTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+        from core import pending
+        for x in list(pending.list_pending()):
+            pending.remove(x["id"])
+    def test_sync_structure_and_bilingual(self):
+        from core import sync, pending
+        executor.run("echo sync-ok", self.cfg)
+        r = executor.run("touch sync-pending.txt", self.cfg)
+        self.assertIn("pending_id", r)
+        data = sync.export_sync(self.cfg, log_limit=10)
+        for k in ("ok", "generated_at", "device", "activity", "health", "pending", "recent_logs"):
+            self.assertIn(k, data)
+        dev = data["device"]
+        for k in ("hostname", "os_name", "os_version", "assistant_name", "language",
+                  "workspace", "read_only", "paired", "unlock_active", "online"):
+            self.assertIn(k, dev)
+        self.assertEqual(dev["assistant_name"], "小豆")
+        act = data["activity"]
+        self.assertEqual(act["status"], "waiting_approval")  # panel enum
+        self.assertEqual(act["core_status"], "waiting_approval")
+        self.assertIn("touch sync-pending.txt", act["task_zh"])
+        self.assertIn("create a file", act["task_en"])
+        self.assertEqual(act["pending_count"], 1)
+        pend = data["pending"]
+        self.assertEqual(len(pend), 1)
+        self.assertEqual(pend[0]["id"], r["pending_id"])
+        self.assertIn("小豆 想新建", pend[0]["human_zh"])
+        self.assertIn("小豆 wants to create", pend[0]["human_en"])
+        self.assertIn("逐条审批", pend[0]["reason_zh"])
+        self.assertIn("per-command approval", pend[0]["reason_en"])
+        logs = data["recent_logs"]
+        self.assertTrue(any(e["command"] == "echo sync-ok" for e in logs))
+        echo_entry = [e for e in logs if e["command"] == "echo sync-ok"][-1]
+        self.assertIn("查看信息", echo_entry["human_zh"])
+        self.assertIn("view information", echo_entry["human_en"])
+        h = data["health"]
+        for k in ("tailscale_online", "ssh_active", "proxy_detected", "proxy_changed",
+                  "healing", "last_check", "message_zh", "message_en"):
+            self.assertIn(k, h)
+        executor.reject_pending(r["pending_id"])
+        data2 = sync.export_sync(self.cfg)
+        self.assertEqual(data2["pending"], [])
+        self.assertEqual(data2["activity"]["status"], "idle")
+        self.assertEqual(data2["activity"]["recent_completed"]["result"], "user_rejected")
+    def test_sync_cli(self):
+        import io, json, contextlib
+        from core.cli import main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["sync", "--limit", "5"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["ok"]); self.assertLessEqual(len(data["recent_logs"]), 5)

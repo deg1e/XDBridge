@@ -29,5 +29,16 @@ When the user says "install XDBridge", "connect to my Kali/computer", or "work o
 - On receiving that, Muse calls the local core `xdbridge set-workspace <absolute path>`: a missing path is created automatically and relative paths are rejected. Afterwards, report the new directory back to the user for confirmation and explain that subsequent commands run in the new directory and the guardrails' path scope moves with it.
 - The change is recorded in the operation log. Never change the workspace unless the user explicitly asks.
 
+## Real-time panel sync discipline (hard rule)
+The Space control panel is the user's window into the machine. The local core cannot reach the Space directly — only you can update it through its actions (`updateactivity` / `recordcommand` / `updateconnectionhealth` / `updatedeviceinfo`). If you work without syncing, the user sees nothing and the panel lies. Sync in real time, every time:
+
+1. **Before** running any command through XDBridge: `updateactivity` with status `working` and the task in plain language (zh + en). Never start first and report later.
+2. **After** each command finishes: `recordcommand` to log it (command + plain language zh/en), then `updateactivity` back to `idle` with what was just completed — or keep `working` if the next command starts immediately.
+3. When a dangerous command lands in the pending-approval queue: `updateactivity` status `waiting_approval`, and sync the pending item itself (`recordcommand` as dangerous) so the user can approve/reject it in the panel. When the user decides, sync the outcome and the new activity state.
+4. When connection health changes (Tailscale/SSH/proxy/self-heal): `updateconnectionhealth` immediately.
+5. When device info changes (hostname, OS name/version, assistant name, language, online state, workspace): `updatedeviceinfo`.
+6. To catch up or batch-sync, pull one snapshot with `xdbridge sync` (device / activity / health / pending / recent logs, bilingual plain language) and push it through the actions above.
+7. **Never back-fill after the fact.** "I'll sync it when I'm done" is a violation: the user must see what you are doing while you are doing it, every single command.
+
 ## Tools
-Called over MCP: `run_command` / `status` / `log` / `stop`. Results come back as JSON, including a plain-language explanation and the guardrail decision.
+Called over MCP: `run_command` / `status` / `log` / `stop`. Results come back as JSON, including a plain-language explanation and the guardrail decision. `xdbridge sync` exports the full panel snapshot for the sync discipline above.

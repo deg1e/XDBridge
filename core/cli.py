@@ -1,7 +1,7 @@
 import argparse, json, sys, time
 from .config import load, save, load_state, save_state, home, system_info, log_dir, effective_language, set_workspace
 from .i18n import detect_language, t
-from . import executor, logger, pair, backup, pending, activity, health
+from . import executor, logger, pair, backup, pending, activity, health, sync
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xdbridge", description="XDBridge local core (community open source, unofficial)")
@@ -26,6 +26,8 @@ def main(argv=None) -> int:
     h.add_argument("--watch", action="store_true", help="watchdog loop: log state changes and self-heal")
     h.add_argument("--interval", type=int, default=60, help="watch check interval in seconds (minimum 5)")
     sw = sub.add_parser("set-workspace", help="change the workspace (absolute path; created if missing)"); sw.add_argument("path")
+    sy = sub.add_parser("sync", help="export one JSON snapshot (device/activity/health/pending/recent logs, bilingual) for Muse to push to the Space panel")
+    sy.add_argument("-n", "--limit", type=int, default=20, help="recent log entries to include (default 20)")
     a = p.parse_args(argv); cfg = load()
     name = cfg.assistant_name
 
@@ -51,6 +53,8 @@ def main(argv=None) -> int:
         result = health.heal(cfg=cfg) if a.heal else health.check_health(cfg=cfg)
         print(json.dumps({"ok": result["tailscale_online"] and result["ssh_active"], **result}, ensure_ascii=False))
         return 0 if result["tailscale_online"] else 2
+    elif a.cmd == "sync":
+        print(json.dumps(sync.export_sync(cfg, log_limit=a.limit), ensure_ascii=False))
     elif a.cmd == "pending":
         print(json.dumps(pending.list_pending(), ensure_ascii=False))
     elif a.cmd == "approve":

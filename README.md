@@ -3,7 +3,7 @@
 > **给 Muse 用的开源桥：让云端 Muse 安全操作你自己的 Linux 电脑 / 虚拟机，但钥匙在你手里。**
 > **An open-source bridge for Muse: let your cloud Muse safely operate your own Linux computer / virtual machine — while you keep the keys.**
 
-**XDBridge**是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, 云端 Muse 操作虚拟机, 远程操作自己的电脑, AI 智能体进本地 Linux
@@ -68,6 +68,11 @@ Many users want to hand over their sudo password once and be done with it. **Don
   The right way: ① pick an unlock duration in the control panel; ② type the sudo password yourself in your own terminal; ③ work inside the window — it locks automatically on expiry.
 - 核心会直接拦截含明文密码的命令（如 `echo 密码 | sudo -S`、`--password=`），且日志只记打码版。
   The core blocks commands containing plaintext passwords outright, and logs only a redacted version.
+
+## 实时同步 / Real-time panel sync
+
+面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
+The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
 
 ## 反馈 / Feedback
 

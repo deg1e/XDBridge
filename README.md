@@ -3,7 +3,7 @@
 > **给 Muse 用的开源桥：让云端 Muse 安全操作你自己的 Linux 电脑 / 虚拟机，但钥匙在你手里。**
 > **An open-source bridge for Muse: let your cloud Muse safely operate your own Linux computer / virtual machine — while you keep the keys.**
 
-**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge**是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, 云端 Muse 操作虚拟机, 远程操作自己的电脑, AI 智能体进本地 Linux

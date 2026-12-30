@@ -51,7 +51,7 @@ You only do three things yourself: enter the sudo password once, approve the Tai
 - 默认只读，写权限主动解锁 / Read-only by default; write access is opt-in
 - 白名单预置常用只读命令，危险命令翻译成人话逐条审批 / Allowlist of common read-only commands; risky commands explained in plain language and approved one by one
 - 永不收集用户密码；sudo 临时解锁须先亲手 `sudo -v`，核心验证真实凭据缓存才开窗，审批绑定待审批项不可伪造 / Never collects passwords; sudo unlock requires your own `sudo -v` first and the core verifies the real credential cache; approvals are bound to pending items and cannot be forged
-- 改文件前自动备份，可一键还原 / Auto-backup before edits, one-click restore
+- 改文件前自动备份（覆盖范围见已知限制），可一键还原 / Auto-backup before edits (see limitations for scope), one-click restore
 - 日志本地加密文件夹 + 哈希链 + 自动轮转 / Local encrypted audit log with hash chain and rotation
 - 一键叫停真停 / Emergency stop actually kills the process
 - 不暴露公网端口，走 Tailscale 私有网络 / No public ports; Tailscale private network only
@@ -76,6 +76,16 @@ Many users want to hand over their sudo password once and be done with it. **Don
 
 面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。面板侧的只读开关、临时解锁、一键叫停、保持唤醒、审批决定都由 Muse 读取后执行并回写实际状态；连接期间每约 30 秒心跳一次，超过 90 秒无心跳面板自动判离线（如虚拟机关机），恢复心跳自动变回在线。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
 The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. Panel decisions (read-only toggle, temporary unlock, emergency stop, keep-awake, approvals) are read by Muse, executed, and written back with the actual state; while connected Muse heartbeats about every 30 seconds, and the panel auto-marks the device offline after 90 seconds without heartbeat (e.g. VM powered off), returning to online when heartbeat resumes. This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
+
+## 已知限制 / Known limitations
+
+- **审批信任**：Space 面板按钮无法产生核心可验证的用户授权（面板在云端，核心无法区分是人还是模型点的）。危险命令审批走本地可信通道：核心生成一次性审批码（哈希存储、绑定命令、30 分钟过期），用户在本机终端 `xdbridge approve <id>` 确认，或 `xdbridge approval-code <id>` 看码后告诉 Muse。Muse 无码不能自批。
+  **Approval trust**: a Space panel button cannot mint a core-verifiable authorization. Dangerous commands need the local one-time approval code (hash-stored, command-bound, 30-min expiry): approve locally with `xdbridge approve <id>`, or read `xdbridge approval-code <id>` and give the code to Muse. Without it, Muse cannot self-approve.
+- **备份范围**：只覆盖可识别的写/删/移命令对工作目录已有文件/目录，以及专用 `edit-file` 接口。Python/bash 等任意程序、shell 重定向改文件**不**自动备份，不要误以为有保护。
+  **Backup scope**: recognized write/delete/move shapes on existing workspace files/dirs, plus the dedicated `edit-file` interface. Arbitrary programs and shell redirection are **not** auto-backed-up.
+- **事件同步**：核心产生真实任务事件（开始/输出/等待/完成/失败/停止），但核心不能直推面板，仍靠 Muse 同步；不伪造进度百分比。
+  **Events**: the core emits real task events, but cannot push to the Space; Muse syncs them. No fabricated progress.
+- MCP 仍是 stdio 骨架，勿暴露公网。/ MCP is still a stdio skeleton; do not expose it publicly.
 
 ## 反馈 / Feedback
 

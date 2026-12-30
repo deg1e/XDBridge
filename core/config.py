@@ -1,4 +1,4 @@
-import fcntl, json, os, socket, time
+import fcntl, json, os, socket, time, uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -83,15 +83,25 @@ def save(cfg: Config) -> Path:
     try: os.chmod(log_dir(), 0o700)
     except OSError: pass
     cfg.workspace_path.mkdir(parents=True, exist_ok=True)
-    p = config_path(); _atomic_write(p, json.dumps(asdict(cfg), ensure_ascii=False, indent=2))
+    p = config_path()
+    lock_file = open(str(p) + ".lock", "a+")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _atomic_write(p, json.dumps(asdict(cfg), ensure_ascii=False, indent=2))
+    finally:
+        fcntl.flock(lock_file, fcntl.LOCK_UN); lock_file.close()
     return p
 
 def _atomic_write(p: Path, text: str) -> None:
-    tmp = p.with_suffix(p.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
+    tmp = p.with_suffix(p.suffix + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text); f.flush(); os.fsync(f.fileno())
     try: os.chmod(tmp, 0o600)
     except OSError: pass
     os.replace(tmp, p)
+    try:  # fsync the directory so the rename itself is durable
+        dfd = os.open(p.parent, os.O_DIRECTORY); os.fsync(dfd); os.close(dfd)
+    except OSError: pass
 
 def set_workspace(cfg: "Config", raw_path: str) -> dict:
     """Change the workspace: must be an absolute path (~ allowed); created if missing.

@@ -1,8 +1,8 @@
-import fcntl, os, signal, subprocess, time, uuid
+import fcntl, os, signal, subprocess, threading, time, uuid
 from contextlib import contextmanager
 from .config import Config, load_state, save_state, update_state, effective_language, load, home
 from .i18n import t
-from . import safety, logger, pending, activity, backup
+from . import safety, logger, pending, activity, backup, events
 
 UNLOCK_MINUTES = (5, 15, 30, 45, 60)
 
@@ -91,7 +91,12 @@ def run(command: str, cfg: Config, source: str = "muse", _approved_pending_id: s
         if decision.action == "approval" and not approved:
             item = pending.add(display, decision.human, decision.reason, source)
             activity.set_waiting(display, decision.human)
+            events.emit("task_waiting_approval", task_id, command=display, pending_id=item["id"])
             result["pending_id"] = item["id"]
+            result["approval"] = ("user must approve locally: run `xdbridge approve "
+                                  f"{item['id']}` in their own terminal, or read the one-time code "
+                                  f"with `xdbridge approval-code {item['id']}` and give it to Muse; "
+                                  "Muse cannot approve its own pending items")
             logger.append({**base, "result": "blocked_or_awaiting_approval", "pending_id": item["id"]})
         else:
             logger.append({**base, "result": "blocked_or_awaiting_approval"})
@@ -118,22 +123,74 @@ def run(command: str, cfg: Config, source: str = "muse", _approved_pending_id: s
             return result
         return _execute(argv, cfg, base, display, decision, task_id)
 
+def _proc_starttime(pid: int):
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+from pathlib import Path
+
+def _register_task(task_id, proc, display):
+    def mut(st):
+        tasks = st.setdefault("running_tasks", {})
+        tasks[task_id] = {"pid": proc.pid, "pgid": proc.pid, "command": display,
+                          "started_at": time.time(), "proc_starttime": _proc_starttime(proc.pid)}
+        st["running_pid"] = proc.pid
+    update_state(mut)
+
+def _unregister_task(task_id):
+    def mut(st):
+        tasks = st.get("running_tasks", {})
+        tasks.pop(task_id, None)
+        if tasks: st["running_pid"] = next(iter(tasks.values()))["pid"]
+        else: st.pop("running_pid", None)
+    update_state(mut)
+
+def reconcile_orphans() -> list[dict]:
+    """After a core crash, running_tasks may point at dead/reused PIDs.
+    Detect and clear them, emitting task_stopped; never kill a reused PID."""
+    state = load_state(); tasks = state.get("running_tasks", {})
+    orphans = []
+    for tid, info in list(tasks.items()):
+        pid = info.get("pid")
+        alive = False
+        if pid:
+            try:
+                os.kill(pid, 0); alive = _proc_starttime(pid) == info.get("proc_starttime")
+            except (ProcessLookupError, PermissionError):
+                alive = False
+        if not alive:
+            orphans.append({"task_id": tid, "pid": pid, "command": info.get("command", "")})
+    if orphans:
+        def mut(st):
+            t = st.get("running_tasks", {})
+            for o in orphans: t.pop(o["task_id"], None)
+            if not t: st.pop("running_pid", None)
+        update_state(mut)
+        for o in orphans:
+            events.emit("task_stopped", o["task_id"], command=o["command"], reason="orphan_reconciled")
+    return orphans
+
 def _execute(argv, cfg, base, display, decision, task_id) -> dict:
+    coverage = safety.backup_coverage(argv, cfg.workspace_path)
+    base = {**base, "backup_coverage": coverage}
     backups = []
     for target in safety.backup_targets(argv, cfg.workspace_path):
         try:
             meta = backup.backup_before(target, task_id=task_id)
         except OSError as e:
-            # Backup failed: the protected edit must not proceed.
             result = {**base, "ok": False, "exit_code": None, "stdout": "",
                       "stderr": t(effective_language(cfg), "backup_failed", err=e),
                       "duration_ms": 0, "error_code": "backup_failed", "backups": backups}
             logger.append({**base, "result": "backup_failed"})
             activity.set_completed(display, decision.human, "backup_failed", False)
+            events.emit("task_failed", task_id, command=display, reason="backup_failed")
             return result
         if meta: backups.append(meta)
     start = time.time()
     activity.set_running(display, decision.human)
+    events.emit("task_started", task_id, command=display)
     try:
         proc = subprocess.Popen(argv, cwd=cfg.workspace_path, env=safety.clean_env(),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -143,38 +200,82 @@ def _execute(argv, cfg, base, display, decision, task_id) -> dict:
                   "duration_ms": 0, "error_code": "exec_failed", "backups": backups}
         logger.append({**base, "result": "exec_failed"})
         activity.set_completed(display, decision.human, "exec_failed", False)
+        events.emit("task_failed", task_id, command=display, reason="exec_failed")
         return result
-    update_state(lambda s: s.__setitem__("running_pid", proc.pid))
+    _register_task(task_id, proc, display)
+    # Stop race: if stop() fired while we were starting, kill ourselves.
+    if load_state().get("stop_requested_at", 0) > start:
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+    out_lines, err_lines = [], []
+    def reader(stream, sink, label):
+        for line in stream:
+            sink.append(line)
+            events.emit("task_output", task_id, stream=label, line=line.rstrip("\n")[:500])
+    threads = [threading.Thread(target=reader, args=(proc.stdout, out_lines, "stdout"), daemon=True),
+               threading.Thread(target=reader, args=(proc.stderr, err_lines, "stderr"), daemon=True)]
+    for th in threads: th.start()
     try:
-        out, err = proc.communicate(timeout=cfg.timeout_seconds)
-        code = proc.returncode
+        proc.wait(timeout=cfg.timeout_seconds); code = proc.returncode
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL); out, err = proc.communicate(); code = 124
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+        proc.wait(); code = 124
+    for th in threads: th.join(timeout=2)
+    _unregister_task(task_id)
+    out, err = "".join(out_lines), "".join(err_lines)
+    if code == 124:
         err = (err or "") + "\n" + t(effective_language(cfg), "timeout", seconds=cfg.timeout_seconds)
-    finally:
-        update_state(lambda s: s.pop("running_pid", None))
     trunc = lambda s: (s or "")[: cfg.max_output_chars]
     result = {**base, "ok": code == 0, "exit_code": code, "stdout": trunc(out), "stderr": trunc(err),
               "duration_ms": int((time.time() - start) * 1000), "backups": backups}
     logger.append({**base, "result": "ok" if code == 0 else f"exit_{code}", "duration_ms": result["duration_ms"]})
     activity.set_completed(display, decision.human, "ok" if code == 0 else f"exit_{code}", code == 0)
+    events.emit("task_completed" if code == 0 else "task_failed", task_id,
+                command=display, exit_code=code)
     return result
 
 def stop() -> dict:
-    """Emergency stop that really stops: kill the running process group and lock."""
-    pid = load_state().get("running_pid")
-    killed = False
-    if pid:
-        try: os.killpg(pid, signal.SIGKILL); killed = True
-        except (ProcessLookupError, PermissionError): pass
-        update_state(lambda s: s.pop("running_pid", None))
+    """Emergency stop that really stops: kill every registered process group
+    (children included via pgid), stamp stop_requested_at so a task starting
+    concurrently kills itself, then lock. Clearing stop never re-runs tasks."""
+    update_state(lambda st: st.__setitem__("stop_requested_at", time.time()))
+    state = load_state()
+    tasks = dict(state.get("running_tasks", {}))
+    if state.get("running_pid") and not tasks:
+        tasks = {"legacy": {"pid": state["running_pid"], "command": ""}}
+    killed = []
+    for tid, info in tasks.items():
+        pid = info.get("pid")
+        if not pid: continue
+        # PID-reuse guard: only kill if starttime matches what we registered.
+        if info.get("proc_starttime") is not None and _proc_starttime(pid) != info["proc_starttime"]:
+            continue
+        try:
+            os.killpg(pid, signal.SIGKILL); killed.append(tid)
+            events.emit("task_stopped", tid, command=info.get("command", ""), reason="emergency_stop")
+        except (ProcessLookupError, PermissionError):
+            pass
+    def mut(st):
+        st["running_tasks"] = {}; st.pop("running_pid", None)
+    update_state(mut)
     lock()
     activity.set_idle("stopped")
     logger.append({"command": "", "human": t(effective_language(load()), "user_stop"), "source": "user", "decision": "stop", "result": f"killed={killed}"})
-    return {"stopped": True, "killed_process": killed, "locked": True}
+    return {"stopped": True, "killed_process": bool(killed), "killed_tasks": killed, "locked": True}
 
-
-def approve_pending(pid: str, cfg: Config) -> dict:
+def approve_pending(pid: str, cfg: Config, token: str | None = None,
+                    local_confirmed: bool = False) -> dict:
+    # Approval trust: MCP callers must present the one-time token the user
+    # read on the local machine; local CLI passes local_confirmed only after
+    # an interactive tty confirmation. Muse cannot self-approve.
+    if not local_confirmed:
+        ok, err = pending.verify_approval_token(pid, token)
+        if not ok:
+            return {"ok": False, "error_code": err, "pending_id": pid,
+                    "error": "approval requires the one-time code shown on the local machine "
+                             f"(`xdbridge approval-code {pid}` in the user's own terminal), "
+                             "or local approval via `xdbridge approve " + pid + "`"}
     item = pending.get(pid)
     if item is None or item.get("status", "pending") != "pending":
         return {"ok": False, "error": t(effective_language(cfg), "pending_not_found", pid=pid)}

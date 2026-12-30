@@ -10,7 +10,7 @@ back-filling after the fact.
 """
 import copy, shlex, time
 from .config import load, system_info, effective_language
-from . import activity, health, logger, pending, safety, executor
+from . import activity, health, logger, pending, safety, executor, events
 
 def _human_bilingual(command: str, stored_human: str, name: str) -> dict:
     """Regenerate plain-language text in zh+en from the command; fall back to
@@ -105,5 +105,7 @@ def export_sync(cfg=None, log_limit: int = 20) -> dict:
         "health": {**h, **_health_bilingual(h, name)},
         "pending": pend,
         "recent_logs": logs,
+        "recent_events": events.read_recent(50),
+        "orphaned_tasks": executor.reconcile_orphans(),
         **logger.stats(),
     }

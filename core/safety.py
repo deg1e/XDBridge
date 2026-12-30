@@ -78,9 +78,9 @@ def backup_targets(argv: list[str], workspace: Path) -> list[Path]:
         if not p.is_absolute(): p = workspace / p
         try: rp = p.resolve(); rp.relative_to(workspace.resolve())
         except (ValueError, OSError): return None
-        return rp if rp.is_file() else None
+        return rp if (rp.is_file() or rp.is_dir()) else None
     out = []
-    if cmd in ("rm", "touch", "tee", "chmod", "chown", "truncate", "shred"):
+    if cmd in ("rm", "rmdir", "touch", "tee", "chmod", "chown", "truncate", "shred"):
         out = [inside(a) for a in args]
     elif cmd in ("cp", "mv", "install", "ln") and len(args) >= 2:
         srcs, dest = args[:-1], args[-1]
@@ -192,3 +192,21 @@ def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool
         reason = "readonly_dangerous" if cfg.read_only else "dangerous_approval"
         return Decision("approval", t(lang, reason), human, argv)
     return Decision("approval", t(lang, "not_allowlisted"), human, argv)
+
+
+def backup_coverage(argv: list[str], workspace: Path) -> dict:
+    """Honest coverage statement for one command. Covered: recognized
+    write/delete/move shapes targeting existing workspace files/dirs, and
+    the dedicated edit-file interface. NOT covered: arbitrary programs
+    (python/bash/awk/...), shell redirection, new files (nothing to back
+    up), targets outside the workspace. Never claim protection beyond this."""
+    targets = backup_targets(argv, workspace)
+    cmd = Path(argv[0]).name if argv else ""
+    if targets:
+        return {"covered": True, "targets": [str(t) for t in targets],
+                "note": "existing workspace targets auto-backed-up before execution"}
+    if cmd in ("python3", "python", "bash", "sh", "awk", "perl", "ruby", "node"):
+        return {"covered": False, "targets": [],
+                "note": "arbitrary program: file changes are NOT auto-backed-up; use edit-file for covered edits"}
+    return {"covered": False, "targets": [],
+            "note": "no recognized existing workspace target; nothing auto-backed-up"}

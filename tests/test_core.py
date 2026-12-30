@@ -3,7 +3,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 _tmp = tempfile.mkdtemp(); os.environ["XDBRIDGE_HOME"] = _tmp
 from core.config import Config, save
-from core import safety, logger, backup, executor, pair
+from core import safety, logger, backup, executor, pair, pending as _pending
+def approve(pid, cfg):
+    # Test helper simulating the user handing Muse the one-time local code.
+    return executor.approve_pending(pid, cfg, token=_pending.read_local_token(pid))
 
 class CoreTest(unittest.TestCase):
     def setUp(self):
@@ -53,7 +56,7 @@ class NewFeaturesTest(unittest.TestCase):
         self.assertIn("pending_id", r1); self.assertIn("pending_id", r2)
         ids = [x["id"] for x in pending.list_pending()]
         self.assertIn(r1["pending_id"], ids); self.assertIn(r2["pending_id"], ids)
-        ok = executor.approve_pending(r1["pending_id"], self.cfg)
+        ok = approve(r1["pending_id"], self.cfg)
         self.assertTrue(ok["ok"]); self.assertTrue((self.ws / "pending-a.txt").exists())
         self.assertTrue(executor.reject_pending(r2["pending_id"])["ok"])
         self.assertFalse((self.ws / "pending-b.txt").exists())
@@ -125,7 +128,7 @@ class LanguageActivityTest(unittest.TestCase):
         self.assertEqual(act["status"], "waiting_approval")
         self.assertIn("touch activity-a.txt", act["task_human"])
         self.assertTrue(act["started_at"])
-        ok = executor.approve_pending(r["pending_id"], self.cfg)
+        ok = approve(r["pending_id"], self.cfg)
         self.assertTrue(ok["ok"])
         act = activity.get_activity()
         self.assertEqual(act["status"], "idle")
@@ -429,18 +432,18 @@ class GptReviewFixTest(unittest.TestCase):
         s = load_state(); s["unlock_until"] = _t.time() + 900; save_state(s)
         with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
             r0 = executor.run("sudo apt update", self.cfg)
-            r = executor.approve_pending(r0["pending_id"], self.cfg)
+            r = approve(r0["pending_id"], self.cfg)
         self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "sudo_credential_missing")
         self.assertIn("sudo -v", r["stderr"])
         executor.lock(); self.assertFalse(executor.unlock_active())
     def test_xb02_auto_backup_before_overwrite_and_delete(self):
         f = self.ws / "victim.txt"; f.write_text("important")
-        r = executor.approve_pending(executor.run("rm victim.txt", self.cfg)["pending_id"], self.cfg)
+        r = approve(executor.run("rm victim.txt", self.cfg)["pending_id"], self.cfg)
         self.assertTrue(r["ok"]); self.assertFalse(f.exists()); self.assertEqual(len(r["backups"]), 1)
         backup.restore(r["backups"][0]["backup"], workspace=self.ws)
         self.assertEqual(f.read_text(), "important")
         g = self.ws / "src.txt"; g.write_text("new")
-        r2 = executor.approve_pending(executor.run("cp src.txt victim.txt", self.cfg)["pending_id"], self.cfg)
+        r2 = approve(executor.run("cp src.txt victim.txt", self.cfg)["pending_id"], self.cfg)
         self.assertEqual(len(r2["backups"]), 1)  # dest backed up before overwrite
     def test_xb08_restore_traversal_and_symlink_refused(self):
         import json as _json
@@ -470,7 +473,7 @@ class GptReviewFixTest(unittest.TestCase):
         self.assertEqual(len(pending.list_pending()), 20)  # no lost updates under lock
         pid = ids[0]
         with self.assertRaises(ValueError): pending.transition(pid, "succeeded")
-        r = executor.approve_pending(pid, self.cfg)
+        r = approve(pid, self.cfg)
         self.assertTrue(r["ok"])
         item = pending.get(pid)
         self.assertEqual(item["status"], "succeeded")
@@ -485,7 +488,7 @@ class AuditFixTest(unittest.TestCase):
         self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
         self.cfg = Config(workspace=str(self.ws), language="zh"); save(self.cfg)
     def test_approved_unknown_command_fails_gracefully(self):
-        r = executor.approve_pending(executor.run("xdbridge-no-such-cmd-xyz --help", self.cfg)["pending_id"], self.cfg)
+        r = approve(executor.run("xdbridge-no-such-cmd-xyz --help", self.cfg)["pending_id"], self.cfg)
         self.assertFalse(r["ok"]); self.assertEqual(r.get("error_code"), "exec_failed")
     def test_logger_concurrent_append_chain_intact(self):
         import threading
@@ -543,7 +546,7 @@ class Round2FixTest(unittest.TestCase):
         f = self.ws / "guarded.txt"; f.write_text("keep me")
         with mock.patch.object(backup, "backup_before", side_effect=OSError("disk full")):
             r0 = executor.run("rm guarded.txt", self.cfg)
-            r = executor.approve_pending(r0["pending_id"], self.cfg)
+            r = approve(r0["pending_id"], self.cfg)
         self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "backup_failed")
         self.assertTrue(f.exists())  # edit blocked
         meta = backup.backup_before(f, task_id="task-123")
@@ -569,3 +572,102 @@ class Round2FixTest(unittest.TestCase):
         self.assertFalse(r["ok"]); self.assertFalse(r["supported"])
         self.assertEqual(r["error_code"], "keep_awake_unsupported")
         self.assertTrue(keepawake.set_keep_awake(False, self.cfg)["ok"])
+
+class Round2LeftoverTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_mcp_cannot_self_approve_without_token(self):
+        r = executor.run("touch selfapprove.txt", self.cfg)
+        pid = r["pending_id"]
+        no = executor.approve_pending(pid, self.cfg)
+        self.assertFalse(no["ok"]); self.assertEqual(no["error_code"], "approval_token_required")
+        wrong = executor.approve_pending(pid, self.cfg, token="deadbeef")
+        self.assertFalse(wrong["ok"]); self.assertEqual(wrong["error_code"], "approval_token_invalid")
+        self.assertFalse((self.ws / "selfapprove.txt").exists())
+        # token not leaked in pending listing / run result
+        self.assertNotIn("approval_token_hash", str(_pending.list_pending()))
+        self.assertNotIn(_pending.read_local_token(pid), str(r))
+        ok = approve(pid, self.cfg)
+        self.assertTrue(ok["ok"]); self.assertTrue((self.ws / "selfapprove.txt").exists())
+        # single use: reuse fails
+        r2 = executor.run("touch selfapprove2.txt", self.cfg)
+        self.assertFalse(executor.approve_pending(r2["pending_id"], self.cfg,
+                        token=_pending.read_local_token(pid) or "x")["ok"])
+    def test_token_expiry_and_binding(self):
+        import time as _t
+        from core.config import pending_path
+        import json as _j
+        r = executor.run("touch bound.txt", self.cfg); pid = r["pending_id"]
+        token = _pending.read_local_token(pid)
+        # token bound to exact command: verify against other id fails
+        r2 = executor.run("touch bound2.txt", self.cfg)
+        self.assertFalse(_pending.verify_approval_token(r2["pending_id"], token)[0])
+        items = _j.loads(pending_path().read_text())
+        for x in items:
+            if x["id"] == pid: x["approval_expires_at"] = _t.time() - 1
+        pending_path().write_text(_j.dumps(items))
+        self.assertEqual(_pending.verify_approval_token(pid, token), (False, "approval_token_expired"))
+    def test_dir_backup_restore_and_coverage_honesty(self):
+        d = self.ws / "proj"; d.mkdir(exist_ok=True); (d / "f.txt").write_text("keep")
+        meta = backup.backup_before(d)
+        self.assertEqual(meta["kind"], "dir")
+        import shutil; shutil.rmtree(d)
+        backup.restore(meta["backup"], workspace=self.ws)
+        self.assertEqual((d / "f.txt").read_text(), "keep")
+        cov = safety.backup_coverage(["/usr/bin/python3", "x.py"], self.ws)
+        self.assertFalse(cov["covered"]); self.assertIn("NOT auto-backed-up", cov["note"])
+        cov2 = safety.backup_coverage(["/usr/bin/rm", "-rf", "proj"], self.ws)
+        self.assertTrue(cov2["covered"])
+    def test_edit_file_covered_interface(self):
+        self.cfg.read_only = True
+        self.assertFalse(backup.edit_file("e.txt", "v1", self.cfg)["ok"])
+        self.cfg.read_only = False
+        r = backup.edit_file("e.txt", "v1", self.cfg)
+        self.assertTrue(r["ok"] and r["created"])
+        r2 = backup.edit_file("e.txt", "v2", self.cfg)
+        self.assertTrue(r2["ok"] and r2["backup"])
+        backup.restore(r2["backup"]["backup"], workspace=self.ws)
+        self.assertEqual((self.ws / "e.txt").read_text(), "v1")
+        self.assertFalse(backup.edit_file("/etc/passwd", "x", self.cfg)["ok"])
+    def test_events_emitted_and_sync_export(self):
+        from core import events, sync
+        executor.run("echo events-ok", self.cfg)
+        r = executor.run("touch ev-pending.txt", self.cfg)
+        types = [e["type"] for e in events.read_recent(100)]
+        self.assertIn("task_started", types); self.assertIn("task_completed", types)
+        self.assertIn("task_waiting_approval", types); self.assertIn("task_output", types)
+        snap = sync.export_sync(self.cfg)
+        self.assertTrue(snap["recent_events"])
+        self.assertTrue(all("task_id" in e and "ts" in e for e in snap["recent_events"]))
+    def test_stop_kills_children_and_orphan_reconcile(self):
+        import threading, time as _t
+        self.cfg.timeout_seconds = 30
+        holder = {}
+        def go():
+            holder["r"] = approve(executor.run(
+                "bash -c 'sleep 20 & wait'", self.cfg)["pending_id"], self.cfg)
+        th = threading.Thread(target=go); th.start()
+        _t.sleep(1.0)
+        res = executor.stop()
+        self.assertTrue(res["killed_tasks"])
+        th.join(timeout=10); self.assertFalse(th.is_alive())
+        # orphan: fake dead task entry reconciles without killing
+        from core.config import update_state
+        update_state(lambda s: s.__setitem__("running_tasks",
+                     {"dead1": {"pid": 999999, "command": "sleep", "proc_starttime": 1}}))
+        orphans = executor.reconcile_orphans()
+        self.assertEqual([o["task_id"] for o in orphans], ["dead1"])
+    def test_config_concurrent_and_corrupt(self):
+        import threading
+        from core.config import load, config_path, CorruptFileError, update_state, load_state
+        def w(i):
+            c = Config(workspace=str(self.ws), language="zh", device_name=f"d{i}"); save(c)
+            update_state(lambda s: s.__setitem__(f"k{i}", i))
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertTrue(load().workspace)
+        self.assertEqual(len([k for k in load_state() if k.startswith("k")]), 10)
+        config_path().write_text("{broken")
+        with self.assertRaises(CorruptFileError): load()
+        save(self.cfg)  # restore for other tests

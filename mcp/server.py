@@ -6,11 +6,13 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.config import load
-from core import executor, logger
+from core import executor, logger, backup, events
 
 TOOLS = [
  {"name": "run_command", "description": "Run one command through guardrails; dangerous commands return a pending_id for user approval (approval cannot be passed in)", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
- {"name": "approve_pending", "description": "Execute a pending item the user approved in the panel, by its id", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+ {"name": "approve_pending", "description": "Execute a pending item ONLY with the one-time approval token the user read on the local machine (xdbridge approval-code <id>). Without a valid token the core refuses: Muse cannot approve its own pending items, and a Space panel button cannot mint a core-verifiable token.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "token": {"type": "string"}}, "required": ["id", "token"]}},
+ {"name": "edit_file", "description": "Covered file edit inside the workspace: core backs up, writes atomically, audits. Respects read-only mode.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
+ {"name": "events", "description": "Recent core task events (started/output/waiting/completed/failed/stopped)", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
  {"name": "reject_pending", "description": "Reject a pending item by its id", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
  {"name": "status", "description": "Device/core status", "inputSchema": {"type": "object", "properties": {}}},
  {"name": "log", "description": "Recent audit log entries", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
@@ -20,7 +22,9 @@ TOOLS = [
 def call(name, args):
     cfg = load()
     if name == "run_command": return executor.run(args["command"], cfg)
-    if name == "approve_pending": return executor.approve_pending(args["id"], cfg)
+    if name == "approve_pending": return executor.approve_pending(args["id"], cfg, token=args.get("token"))
+    if name == "edit_file": return backup.edit_file(args["path"], args["content"], cfg)
+    if name == "events": return {"events": events.read_recent(int(args.get("n", 50)))}
     if name == "reject_pending": return executor.reject_pending(args["id"])
     if name == "status": return {"workspace": cfg.workspace, "read_only": cfg.read_only, "paired": cfg.paired, "unlock_active": executor.unlock_active()}
     if name == "log": return {"entries": logger.read_all()[-int(args.get("n", 20)):]}

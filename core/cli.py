@@ -1,7 +1,7 @@
 import argparse, json, sys, time
 from .config import load, save, home, system_info, log_dir, effective_language, set_workspace, set_read_only, CorruptFileError
 from .i18n import detect_language, t
-from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake
+from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake, events
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xdbridge", description="XDBridge local core (community open source, unofficial)")
@@ -10,7 +10,10 @@ def main(argv=None) -> int:
     i.add_argument("--language", choices=["zh", "en"], default=None, help="UI language zh/en; auto-detected from LANG/LC_ALL if omitted")
     sub.add_parser("status"); sub.add_parser("stop"); sub.add_parser("lock"); sub.add_parser("activity")
     sub.add_parser("pair-code"); sub.add_parser("backups"); sub.add_parser("pending")
-    ap = sub.add_parser("approve"); ap.add_argument("id")
+    ac = sub.add_parser("approval-code", help="show the one-time approval code (local terminal only)"); ac.add_argument("id")
+    ev = sub.add_parser("events", help="recent core task events"); ev.add_argument("-n", "--limit", type=int, default=50)
+    ef = sub.add_parser("edit-file", help="covered file edit: core backs up, writes atomically, audits; content from stdin"); ef.add_argument("path")
+    ap = sub.add_parser("approve", help="approve a pending item: locally (tty confirmation) or with the one-time --token the user read on this machine"); ap.add_argument("id"); ap.add_argument("--token", default=None)
     rj = sub.add_parser("reject"); rj.add_argument("id")
     r = sub.add_parser("run", help="run one command through guardrails; dangerous commands enter the pending queue (approval cannot be passed as a flag)")
     r.add_argument("command")
@@ -71,8 +74,32 @@ def _dispatch(a) -> int:
         print(json.dumps(sync.export_sync(cfg, log_limit=a.limit), ensure_ascii=False))
     elif a.cmd == "pending":
         print(json.dumps(pending.list_pending(), ensure_ascii=False))
+    elif a.cmd == "approval-code":
+        if not sys.stdin.isatty():
+            print(json.dumps({"ok": False, "error_code": "local_terminal_required",
+                              "error": "approval codes are shown only in a local terminal on this machine"}, ensure_ascii=False)); return 2
+        code = pending.read_local_token(a.id)
+        print(code or ""); return 0 if code else 2
+    elif a.cmd == "events":
+        for e in events.read_recent(a.limit): print(json.dumps(e, ensure_ascii=False))
+    elif a.cmd == "edit-file":
+        result = backup.edit_file(a.path, sys.stdin.read(), cfg)
+        print(json.dumps(result, ensure_ascii=False)); return 0 if result.get("ok") else 2
     elif a.cmd == "approve":
-        result = executor.approve_pending(a.id, cfg)
+        local = False
+        if not a.token:
+            if not sys.stdin.isatty():
+                print(json.dumps({"ok": False, "error_code": "approval_token_required",
+                                  "error": "non-interactive approval needs --token (one-time code from the local machine)"}, ensure_ascii=False)); return 2
+            item = pending.get(a.id)
+            if item is None:
+                print(json.dumps({"ok": False, "error": "pending not found"}, ensure_ascii=False)); return 2
+            print(f"Approve this command?\n  {item['command']}\n  {item['human']}")
+            local = input("Type yes to approve: ").strip().lower() == "yes"
+            if not local:
+                print(json.dumps({"ok": False, "error": "not confirmed"}, ensure_ascii=False)); return 2
+            pending._drop_token_file(a.id)
+        result = executor.approve_pending(a.id, cfg, token=a.token, local_confirmed=local)
         print(json.dumps(result, ensure_ascii=False)); return 0 if result.get("ok") else 2
     elif a.cmd == "reject":
         result = executor.reject_pending(a.id)

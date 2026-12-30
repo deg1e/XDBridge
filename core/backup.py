@@ -1,6 +1,78 @@
-import json, os, shutil, tarfile, time
+import hashlib, hmac, json, os, secrets, shutil, tarfile, time
 from pathlib import Path
-from .config import backup_dir, load
+from .config import _atomic_write, backup_dir, home, load
+
+_META_VERSION = 2
+_INTEGRITY_FIELDS = ("version", "backup", "original", "ts", "task_id",
+                     "result", "kind", "sha256", "size")
+
+def _backup_key(create: bool = False) -> bytes | None:
+    """Local HMAC key for backup metadata. Stored outside the backup dir,
+    0600, so editing a .json sidecar alone cannot forge a valid binding."""
+    home().mkdir(parents=True, exist_ok=True)
+    try: os.chmod(home(), 0o700)
+    except OSError: pass
+    p = home() / "backup.key"
+    if p.is_symlink():
+        raise PermissionError("backup integrity key must not be a symlink")
+    if not p.exists():
+        if not create:
+            return None
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(secrets.token_hex(32)); f.flush(); os.fsync(f.fileno())
+    try: os.chmod(p, 0o600)
+    except OSError: pass
+    try:
+        key = bytes.fromhex(p.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError) as e:
+        raise PermissionError("backup integrity key is unreadable or corrupt") from e
+    if len(key) < 32:
+        raise PermissionError("backup integrity key is too short")
+    return key
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def _meta_mac(meta: dict, key: bytes) -> str:
+    canonical = {field: meta.get(field) for field in _INTEGRITY_FIELDS}
+    payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+def _verify_meta(backup_path: Path, meta: dict) -> None:
+    """Verify content hash + HMAC binding among backup file, original path,
+    kind, timestamp and task. Legacy/unsigned metadata is unverifiable and
+    therefore refused rather than trusted."""
+    if not isinstance(meta, dict) or meta.get("version") != _META_VERSION:
+        raise PermissionError("backup metadata has no verifiable integrity record")
+    recorded_backup = Path(str(meta.get("backup", ""))).expanduser()
+    if recorded_backup.resolve() != backup_path.resolve():
+        raise PermissionError("backup metadata does not match the backup file")
+    kind = meta.get("kind")
+    if kind not in ("file", "dir"):
+        raise PermissionError("backup metadata kind is invalid")
+    if (kind == "dir") != str(backup_path).endswith(".tar.gz"):
+        raise PermissionError("backup metadata kind does not match the backup file")
+    if not backup_path.is_file() or backup_path.is_symlink():
+        raise PermissionError("backup file is missing or is a symlink")
+    if meta.get("size") != backup_path.stat().st_size:
+        raise PermissionError("backup file size does not match its metadata")
+    if not hmac.compare_digest(str(meta.get("sha256", "")), _file_sha256(backup_path)):
+        raise PermissionError("backup file content hash does not match its metadata")
+    key = _backup_key(create=False)
+    if key is None:
+        raise PermissionError("backup integrity key is missing; metadata cannot be verified")
+    if not hmac.compare_digest(str(meta.get("integrity", "")), _meta_mac(meta, key)):
+        raise PermissionError("backup metadata integrity check failed")
 
 def backup_before(path: str | Path, task_id: str | None = None) -> dict | None:
     """Back up one existing file or directory. Returns None if there is
@@ -9,6 +81,8 @@ def backup_before(path: str | Path, task_id: str | None = None) -> dict | None:
     src = Path(path).expanduser()
     if src.is_symlink() or not src.exists(): return None
     d = backup_dir(); d.mkdir(parents=True, exist_ok=True)
+    try: os.chmod(d, 0o700)
+    except OSError: pass
     stamp = time.strftime("%Y%m%d-%H%M%S")
     if src.is_dir():
         dest = d / f"{stamp}__{src.name}.tar.gz"
@@ -25,9 +99,15 @@ def backup_before(path: str | Path, task_id: str | None = None) -> dict | None:
         kind = "file"
     else:
         return None
-    meta = {"backup": str(dest), "original": str(src.resolve()), "ts": stamp,
-            "task_id": task_id, "result": "ok", "kind": kind}
-    (Path(str(dest) + ".json")).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    try: os.chmod(dest, 0o600)
+    except OSError: pass
+    meta = {"version": _META_VERSION, "backup": str(dest),
+            "original": str(src.resolve()), "ts": stamp,
+            "task_id": task_id, "result": "ok", "kind": kind,
+            "sha256": _file_sha256(dest), "size": dest.stat().st_size}
+    meta["integrity"] = _meta_mac(meta, _backup_key(create=True))
+    _atomic_write(Path(str(dest) + ".json"),
+                  json.dumps(meta, ensure_ascii=False, indent=2))
     return meta
 
 def list_backups() -> list[dict]:
@@ -35,8 +115,18 @@ def list_backups() -> list[dict]:
     if not d.exists(): return []
     out = []
     for m in sorted(d.glob("*.json")):
-        try: out.append(json.loads(m.read_text(encoding="utf-8")))
-        except Exception: pass
+        try:
+            meta = json.loads(m.read_text(encoding="utf-8"))
+            backup_path = Path(str(m)[:-len(".json")])
+            try:
+                _verify_meta(backup_path, meta)
+                meta = {**meta, "integrity_valid": True}
+            except Exception as e:
+                meta = {**meta, "integrity_valid": False,
+                        "integrity_error": str(e)}
+            out.append(meta)
+        except Exception:
+            pass
     return out
 
 def _inside(path: Path, root: Path) -> bool:
@@ -52,7 +142,11 @@ def restore(backup_path: str, workspace: Path | None = None) -> dict:
         raise PermissionError("backup file must live inside the XDBridge backup directory")
     meta_file = Path(str(bp) + ".json")
     if meta_file.is_symlink() or not meta_file.exists(): raise FileNotFoundError("backup metadata not found")
-    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise PermissionError("backup metadata is corrupt or unverifiable") from e
+    _verify_meta(bp, meta)
     ws = workspace if workspace is not None else load().workspace_path
     original = Path(meta["original"]).expanduser()
     if original.is_symlink() or not _inside(original, ws):

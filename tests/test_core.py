@@ -34,9 +34,6 @@ class CoreTest(unittest.TestCase):
     def test_pair_once(self):
         code = pair.new_code(); self.assertTrue(pair.verify(code)); self.assertFalse(pair.verify(code))
 
-if __name__ == "__main__":
-    unittest.main()
-
 class NewFeaturesTest(unittest.TestCase):
     def setUp(self):
         self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
@@ -671,3 +668,117 @@ class Round2LeftoverTest(unittest.TestCase):
         config_path().write_text("{broken")
         with self.assertRaises(CorruptFileError): load()
         save(self.cfg)  # restore for other tests
+
+class FinalReviewFixTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh")
+        save(self.cfg)
+        for x in _pending.list_all(): _pending.remove(x["id"])
+        from core.config import update_state
+        update_state(lambda s: (s.__setitem__("stopped_tasks", {}),
+                                s.__setitem__("stop_requested_at", 0),
+                                s.__setitem__("running_tasks", {}),
+                                s.pop("running_pid", None)))
+
+    def test_skill_requires_space_creation_and_self_check(self):
+        skill = (Path(__file__).resolve().parents[1] / "skill" / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("Mandatory Space control-panel creation and self-check",
+                       "Read `space/SPEC.md` in full",
+                       "user's own Muse Space",
+                       "Run the complete self-check",
+                       "Never claim the control panel was created successfully"):
+            self.assertIn(phrase, skill)
+
+    def test_events_redact_cap_and_rotate(self):
+        from core import events
+        old_max = os.environ.get("XDBRIDGE_EVENTS_MAX_BYTES")
+        old_archives = os.environ.get("XDBRIDGE_EVENTS_MAX_ARCHIVES")
+        os.environ["XDBRIDGE_EVENTS_MAX_BYTES"] = "4096"
+        os.environ["XDBRIDGE_EVENTS_MAX_ARCHIVES"] = "2"
+        try:
+            secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
+            for i in range(30):
+                events.emit(
+                    "task_output", "redact-task", stream="stdout",
+                    line=(f"i={i} api_key={secret} password=hunter2 "
+                          f"Authorization: Bearer abcdefghijklmnop "
+                          f"https://user:p4ss@example.invalid/x " + "x" * 700),
+                    token="plain-token-value")
+            files = sorted(Path(_tmp).glob("events.jsonl*"))
+            self.assertLessEqual(len(files), 3)  # active + 2 archives
+            blob = "\n".join(p.read_text(encoding="utf-8") for p in files
+                             if p.name != "events.lock")
+            for leaked in (secret, "hunter2", "abcdefghijklmnop", "p4ss",
+                           "plain-token-value"):
+                self.assertNotIn(leaked, blob)
+            self.assertIn("[truncated]", blob)
+            recent = events.read_recent(5)
+            self.assertEqual(len(recent), 5)
+            self.assertTrue(all(e["task_id"] == "redact-task" for e in recent))
+        finally:
+            if old_max is None: os.environ.pop("XDBRIDGE_EVENTS_MAX_BYTES", None)
+            else: os.environ["XDBRIDGE_EVENTS_MAX_BYTES"] = old_max
+            if old_archives is None: os.environ.pop("XDBRIDGE_EVENTS_MAX_ARCHIVES", None)
+            else: os.environ["XDBRIDGE_EVENTS_MAX_ARCHIVES"] = old_archives
+
+    def test_stop_final_state_is_not_overwritten_by_failed(self):
+        import threading, time as _t
+        from core import activity, events
+        self.cfg.timeout_seconds = 30; save(self.cfg)
+        pending_result = executor.run("bash -c 'sleep 20 & wait'", self.cfg)
+        pid = pending_result["pending_id"]
+        holder = {}
+        th = threading.Thread(
+            target=lambda: holder.__setitem__("r", approve(pid, self.cfg)))
+        th.start(); _t.sleep(1.0)
+        stopped = executor.stop()
+        self.assertIn(pid, stopped["killed_tasks"])
+        th.join(timeout=10); self.assertFalse(th.is_alive())
+        self.assertEqual(holder["r"]["error_code"], "stopped")
+        task_events = [e for e in events.read_recent(200) if e["task_id"] == pid]
+        self.assertEqual(task_events[-1]["type"], "task_stopped")
+        self.assertNotIn("task_failed", [e["type"] for e in task_events])
+        act = activity.get_activity()
+        self.assertEqual(act["status"], "idle")
+        self.assertEqual(act["last_completed"]["result"], "stopped")
+
+    def test_backup_metadata_integrity_binding(self):
+        import json as _json
+        f = self.ws / "integrity.txt"; f.write_text("original-v1")
+        meta = backup.backup_before(f, task_id="integrity-task")
+        self.assertEqual(meta["version"], 2)
+        self.assertTrue(meta["sha256"]); self.assertTrue(meta["integrity"])
+        listed = [x for x in backup.list_backups() if x["backup"] == meta["backup"]]
+        self.assertTrue(listed and listed[0]["integrity_valid"])
+
+        # Tampering original to another workspace file must be detected.
+        other = self.ws / "integrity-other.txt"; other.write_text("do-not-overwrite")
+        meta_file = Path(meta["backup"] + ".json")
+        tampered = _json.loads(meta_file.read_text(encoding="utf-8"))
+        tampered["original"] = str(other)
+        meta_file.write_text(_json.dumps(tampered), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            backup.restore(meta["backup"], workspace=self.ws)
+        self.assertEqual(other.read_text(), "do-not-overwrite")
+
+        # Restoring valid metadata, then tampering backup content, also fails.
+        meta_file.write_text(_json.dumps(meta), encoding="utf-8")
+        Path(meta["backup"]).write_text("tampered-content")
+        with self.assertRaises(PermissionError):
+            backup.restore(meta["backup"], workspace=self.ws)
+
+        # Legacy unsigned metadata is unverifiable and refused.
+        legacy = {k: meta[k] for k in ("backup", "original", "ts", "task_id", "result", "kind")}
+        meta_file.write_text(_json.dumps(legacy), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            backup.restore(meta["backup"], workspace=self.ws)
+
+    def test_unittest_main_is_at_file_end(self):
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertGreater(source.rfind('if __name__ == "__main__":'),
+                           source.rfind("\nclass "))
+        self.assertTrue(source.rstrip().endswith("unittest.main()"))
+
+if __name__ == "__main__":
+    unittest.main()

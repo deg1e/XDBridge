@@ -82,9 +82,9 @@ The panel must mirror the Linux machine in real time: before each command Muse s
 - **审批信任**：Space 面板按钮无法产生核心可验证的用户授权（面板在云端，核心无法区分是人还是模型点的）。危险命令审批走本地可信通道：核心生成一次性审批码（哈希存储、绑定命令、30 分钟过期），用户在本机终端 `xdbridge approve <id>` 确认，或 `xdbridge approval-code <id>` 看码后告诉 Muse。Muse 无码不能自批。
   **Approval trust**: a Space panel button cannot mint a core-verifiable authorization. Dangerous commands need the local one-time approval code (hash-stored, command-bound, 30-min expiry): approve locally with `xdbridge approve <id>`, or read `xdbridge approval-code <id>` and give the code to Muse. Without it, Muse cannot self-approve.
 - **备份范围**：只覆盖可识别的写/删/移命令对工作目录已有文件/目录，以及专用 `edit-file` 接口。Python/bash 等任意程序、shell 重定向改文件**不**自动备份，不要误以为有保护。
-  **Backup scope**: recognized write/delete/move shapes on existing workspace files/dirs, plus the dedicated `edit-file` interface. Arbitrary programs and shell redirection are **not** auto-backed-up.
+  **Backup scope**: recognized write/delete/move shapes on existing workspace files/dirs, plus the dedicated `edit-file` interface. Arbitrary programs and shell redirection are **not** auto-backed-up. New backup metadata is HMAC-bound to the backup content and original path; legacy unsigned backups are refused as unverifiable.
 - **事件同步**：核心产生真实任务事件（开始/输出/等待/完成/失败/停止），但核心不能直推面板，仍靠 Muse 同步；不伪造进度百分比。
-  **Events**: the core emits real task events, but cannot push to the Space; Muse syncs them. No fabricated progress.
+  **Events**: the core emits real task events, but cannot push to the Space; Muse syncs them. No fabricated progress. Event fields are credential-redacted and length-capped before storage; `events.jsonl` rotates at 1 MiB and retains 3 archives by default. Redaction is pattern-based, not a guarantee that every secret format is recognized.
 - MCP 仍是 stdio 骨架，勿暴露公网。/ MCP is still a stdio skeleton; do not expose it publicly.
 
 ## 反馈 / Feedback

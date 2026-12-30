@@ -38,3 +38,18 @@ workspace files/directories, and the dedicated `edit-file` interface.
 Not covered: arbitrary programs (python/bash/awk/...), shell redirection,
 new files, targets outside the workspace. Run results carry
 `backup_coverage` stating this honestly per command.
+
+Backup metadata (version 2) records the backup file SHA-256/size and an
+HMAC over the backup path, original path, kind, timestamp, task and result,
+keyed by `~/.xdbridge/backup.key` (0600, outside the backup directory).
+Restore verifies content and HMAC before writing; tampered metadata/content
+and legacy unsigned backups are refused. Anyone with full same-user local
+access can still read the key, so this detects sidecar/content tampering, not
+a fully compromised local account.
+
+## Task-event privacy and retention
+Event fields are redacted for common credential patterns and capped before
+storage. `events.jsonl` rotates at 1 MiB and retains 3 archives by default
+(`XDBRIDGE_EVENTS_MAX_BYTES` / `XDBRIDGE_EVENTS_MAX_ARCHIVES` override).
+Pattern redaction cannot recognize every possible secret format, so commands
+should still avoid printing credentials.

@@ -147,6 +147,27 @@ def _unregister_task(task_id):
         else: st.pop("running_pid", None)
     update_state(mut)
 
+def _mark_stopped(task_ids) -> None:
+    """Remember terminal stopped tasks so executor finalization and buffered
+    output cannot overwrite emergency-stop state with failed/completed."""
+    now = time.time()
+    def mut(st):
+        stopped = st.setdefault("stopped_tasks", {})
+        for tid in task_ids:
+            stopped[tid] = now
+        # Bound state growth; a day is far longer than any finalization race.
+        for tid, ts in list(stopped.items()):
+            if not isinstance(ts, (int, float)) or now - ts > 86400:
+                stopped.pop(tid, None)
+    update_state(mut)
+
+def _stop_state(task_id, started_at: float) -> tuple[bool, bool]:
+    """Return (was_stopped, stop_event_already_emitted)."""
+    state = load_state()
+    recorded = task_id in (state.get("stopped_tasks") or {})
+    requested = state.get("stop_requested_at", 0) or 0
+    return recorded or requested > started_at, recorded
+
 def reconcile_orphans() -> list[dict]:
     """After a core crash, running_tasks may point at dead/reused PIDs.
     Detect and clear them, emitting task_stopped; never kill a reused PID."""
@@ -168,11 +189,13 @@ def reconcile_orphans() -> list[dict]:
             for o in orphans: t.pop(o["task_id"], None)
             if not t: st.pop("running_pid", None)
         update_state(mut)
+        _mark_stopped([o["task_id"] for o in orphans])
         for o in orphans:
             events.emit("task_stopped", o["task_id"], command=o["command"], reason="orphan_reconciled")
     return orphans
 
 def _execute(argv, cfg, base, display, decision, task_id) -> dict:
+    start = time.time()
     coverage = safety.backup_coverage(argv, cfg.workspace_path)
     base = {**base, "backup_coverage": coverage}
     backups = []
@@ -188,7 +211,16 @@ def _execute(argv, cfg, base, display, decision, task_id) -> dict:
             events.emit("task_failed", task_id, command=display, reason="backup_failed")
             return result
         if meta: backups.append(meta)
-    start = time.time()
+    was_stopped, _ = _stop_state(task_id, start)
+    if was_stopped:
+        _mark_stopped([task_id])
+        result = {**base, "ok": False, "exit_code": None, "stdout": "", "stderr": "",
+                  "duration_ms": int((time.time() - start) * 1000),
+                  "error_code": "stopped", "backups": backups}
+        logger.append({**base, "result": "stopped", "duration_ms": result["duration_ms"]})
+        activity.set_completed(display, decision.human, "stopped", False)
+        events.emit("task_stopped", task_id, command=display, reason="emergency_stop")
+        return result
     activity.set_running(display, decision.human)
     events.emit("task_started", task_id, command=display)
     try:
@@ -224,9 +256,23 @@ def _execute(argv, cfg, base, display, decision, task_id) -> dict:
     for th in threads: th.join(timeout=2)
     _unregister_task(task_id)
     out, err = "".join(out_lines), "".join(err_lines)
-    if code == 124:
+    was_stopped, stop_event_emitted = _stop_state(task_id, start)
+    if code == 124 and not was_stopped:
         err = (err or "") + "\n" + t(effective_language(cfg), "timeout", seconds=cfg.timeout_seconds)
     trunc = lambda s: (s or "")[: cfg.max_output_chars]
+    if was_stopped:
+        # Emergency stop is terminal. The killed process commonly exits -9;
+        # that must not turn the final event/activity/log state into failed.
+        _mark_stopped([task_id])
+        result = {**base, "ok": False, "exit_code": code, "stdout": trunc(out),
+                  "stderr": trunc(err), "duration_ms": int((time.time() - start) * 1000),
+                  "error_code": "stopped", "backups": backups}
+        logger.append({**base, "result": "stopped", "duration_ms": result["duration_ms"]})
+        activity.set_completed(display, decision.human, "stopped", False)
+        if not stop_event_emitted:
+            events.emit("task_stopped", task_id, command=display,
+                        reason="emergency_stop", exit_code=code)
+        return result
     result = {**base, "ok": code == 0, "exit_code": code, "stdout": trunc(out), "stderr": trunc(err),
               "duration_ms": int((time.time() - start) * 1000), "backups": backups}
     logger.append({**base, "result": "ok" if code == 0 else f"exit_{code}", "duration_ms": result["duration_ms"]})
@@ -244,6 +290,8 @@ def stop() -> dict:
     tasks = dict(state.get("running_tasks", {}))
     if state.get("running_pid") and not tasks:
         tasks = {"legacy": {"pid": state["running_pid"], "command": ""}}
+    if tasks:
+        _mark_stopped(tasks.keys())
     killed = []
     for tid, info in tasks.items():
         pid = info.get("pid")

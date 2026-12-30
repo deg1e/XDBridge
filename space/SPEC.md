@@ -79,7 +79,10 @@ task_completed / task_failed / task_stopped` with `task_id` + timestamp
 activity so thinking / executing / waiting / done / failed / stopped are
 distinguishable. No percentage progress is ever fabricated; output events
 stream line-by-line while a command runs, but the panel only updates when
-Muse syncs (the core cannot push to the Space).
+Muse syncs (the core cannot push to the Space). Event fields are
+credential-redacted and length-capped before storage; the core rotates
+`events.jsonl` at 1 MiB and retains 3 archives by default. Emergency stop is
+terminal: a stopped task must not later be overwritten by failed/completed.
 
 ## Creation, self-check, recovery
 

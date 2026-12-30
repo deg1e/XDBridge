@@ -1,6 +1,6 @@
 import json, shutil, time
 from pathlib import Path
-from .config import backup_dir
+from .config import backup_dir, load
 
 def backup_before(path: str | Path) -> dict | None:
     src = Path(path).expanduser()
@@ -24,12 +24,25 @@ def list_backups() -> list[dict]:
         except Exception: pass
     return out
 
-def restore(backup_path: str) -> dict:
-    meta_file = Path(backup_path + ".json")
-    if not meta_file.exists(): raise FileNotFoundError("backup metadata not found")
+def _inside(path: Path, root: Path) -> bool:
+    try: path.resolve().relative_to(root.resolve()); return True
+    except (ValueError, OSError): return False
+
+def restore(backup_path: str, workspace: Path | None = None) -> dict:
+    """XB-08: restore only from our backup dir, only onto a target inside the
+    workspace. Tampered metadata, path traversal and symlinks are refused."""
+    bp = Path(backup_path).expanduser()
+    if bp.is_symlink() or not _inside(bp, backup_dir()):
+        raise PermissionError("backup file must live inside the XDBridge backup directory")
+    meta_file = Path(str(bp) + ".json")
+    if meta_file.is_symlink() or not meta_file.exists(): raise FileNotFoundError("backup metadata not found")
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
-    original = Path(meta["original"])
+    ws = workspace if workspace is not None else load().workspace_path
+    original = Path(meta["original"]).expanduser()
+    if original.is_symlink() or not _inside(original, ws):
+        raise PermissionError("restore target is outside the allowed workspace")
+    original = original.resolve()
     safety = backup_before(original)  # back up the current version before restoring
     original.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(backup_path, original)
-    return {"restored": str(original), "from": backup_path, "pre_restore_backup": safety}
+    shutil.copy2(bp, original)
+    return {"restored": str(original), "from": str(bp), "pre_restore_backup": safety}

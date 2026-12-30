@@ -42,6 +42,7 @@ def main(argv=None) -> int:
         print(json.dumps({"ok": True, **system_info(), "assistant_name": name,
                           "workspace": cfg.workspace, "read_only": cfg.read_only, "paired": cfg.paired,
                           "language": effective_language(cfg), "unlock_active": executor.unlock_active(),
+                          "sudo_credential_cached": executor.sudo_credential_cached(),
                           "activity": activity.get_activity(), "health": health.health_summary(cfg),
                           "pending_count": len(pending.list_pending()),
                           **logger.stats()}, ensure_ascii=False))
@@ -76,7 +77,7 @@ def main(argv=None) -> int:
         for e in logger.read_page(limit=a.limit, offset=a.offset): print(json.dumps(e, ensure_ascii=False))
     elif a.cmd == "stop": print(json.dumps(executor.stop(), ensure_ascii=False))
     elif a.cmd == "lock":
-        s = load_state(); s["unlock_until"] = 0; save_state(s); print('{"locked": true}')
+        print(json.dumps(executor.lock(), ensure_ascii=False))
     elif a.cmd == "unlock":
         if a.minutes not in executor.UNLOCK_MINUTES:
             print(t(effective_language(cfg), "unlock_tiers", tiers="/".join(str(x) for x in executor.UNLOCK_MINUTES), minutes=a.minutes), file=sys.stderr); return 2
@@ -114,7 +115,10 @@ def main(argv=None) -> int:
                           "previous_read_only": result["old"], "message": message}, ensure_ascii=False))
     elif a.cmd == "backup": print(json.dumps(backup.backup_before(a.path), ensure_ascii=False))
     elif a.cmd == "backups": print(json.dumps(backup.list_backups(), ensure_ascii=False))
-    elif a.cmd == "restore": print(json.dumps(backup.restore(a.backup_path), ensure_ascii=False))
+    elif a.cmd == "restore":
+        try: print(json.dumps(backup.restore(a.backup_path, workspace=cfg.workspace_path), ensure_ascii=False))
+        except (PermissionError, FileNotFoundError) as e:
+            print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)); return 2
     return 0
 
 if __name__ == "__main__":

@@ -7,6 +7,15 @@
 #   2) Approve the Tailscale login once (adds this device to your own private network)
 #   3) Confirm pairing on the Muse side once (confirm it is your own device)
 set -euo pipefail
+DRY_RUN=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help) echo "Usage: ./install.sh [--dry-run]"; echo "  --dry-run  print every step without changing the system"; exit 0 ;;
+    *) echo "❌ Unknown option: $arg"; echo "   Next step: run ./install.sh --help"; exit 1 ;;
+  esac
+done
+run() { if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] $*"; else "$@"; fi; }
 fail() { echo "❌ Stuck at: $1"; echo "   Possible cause: $2"; echo "   Next step: $3"; exit 1; }
 info() { echo "▶ $1"; }
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -20,18 +29,18 @@ echo "   Package manager: $PKG"
 info "Installing OpenSSH server (skipped if present)"
 if ! command -v sshd >/dev/null && [ ! -x /usr/sbin/sshd ]; then
   case "$PKG" in
-    apt-get) sudo apt-get update && sudo apt-get install -y openssh-server ;;
-    dnf) sudo dnf install -y openssh-server ;;
-    pacman) sudo pacman -Sy --noconfirm openssh ;;
+    apt-get) run sudo apt-get update && run sudo apt-get install -y openssh-server ;;
+    dnf) run sudo dnf install -y openssh-server ;;
+    pacman) run sudo pacman -Sy --noconfirm openssh ;;
   esac || fail "OpenSSH installation failed" "network or package-source problem" "check your network, then re-run this script"
 else echo "   Already present, skipping"; fi
 
 info "Installing log-encryption component python3-cryptography (skipped if present)"
 if ! python3 -c "import cryptography" >/dev/null 2>&1; then
   case "$PKG" in
-    apt-get) sudo apt-get update && sudo apt-get install -y python3-cryptography ;;
-    dnf) sudo dnf install -y python3-cryptography ;;
-    pacman) sudo pacman -Sy --noconfirm python-cryptography ;;
+    apt-get) run sudo apt-get update && run sudo apt-get install -y python3-cryptography ;;
+    dnf) run sudo dnf install -y python3-cryptography ;;
+    pacman) run sudo pacman -Sy --noconfirm python-cryptography ;;
   esac || echo "   ⚠️ Encryption component failed to install: logs fall back to plaintext with strict permissions, and status will honestly report log_encrypted=false"
 else echo "   Already present, skipping"; fi
 
@@ -43,6 +52,9 @@ if ! command -v tailscale >/dev/null; then
 else echo "   Already present, skipping"; fi
 
 info "Installing the XDBridge local core to $INSTALL_DIR"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "   [dry-run] mkdir -p $INSTALL_DIR $HOME/.local/bin; cp -r $REPO_DIR/core $INSTALL_DIR/; write $HOME/.local/bin/xdbridge wrapper"
+else
 mkdir -p "$INSTALL_DIR" "$HOME/.local/bin"
 cp -r "$REPO_DIR/core" "$INSTALL_DIR/"
 cat > "$HOME/.local/bin/xdbridge" <<EOF
@@ -50,18 +62,21 @@ cat > "$HOME/.local/bin/xdbridge" <<EOF
 PYTHONPATH="$INSTALL_DIR" exec python3 -m core.cli "\$@"
 EOF
 chmod +x "$HOME/.local/bin/xdbridge"
+fi
 
 info "Generating keys (existing keys are kept)"
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] create $HOME/.xdbridge/logs (700) and ed25519 key if missing"; else
 mkdir -p "$HOME/.xdbridge/logs"; chmod 700 "$HOME/.xdbridge" "$HOME/.xdbridge/logs"
 [ -f "$HOME/.xdbridge/id_ed25519" ] || ssh-keygen -t ed25519 -N "" -f "$HOME/.xdbridge/id_ed25519" -C "xdbridge" >/dev/null
 chmod 600 "$HOME/.xdbridge/id_ed25519"
+fi
 
 info "Enabling services and start-on-boot"
 for svc in ssh sshd tailscaled; do
   if systemctl is-enabled "$svc" >/dev/null 2>&1 && systemctl is-active "$svc" >/dev/null 2>&1; then
     echo "   $svc already enabled and running, skipping"
   elif systemctl list-unit-files "$svc.service" >/dev/null 2>&1; then
-    sudo systemctl enable --now "$svc" 2>/dev/null || echo "   ⚠️ Failed to enable $svc at boot; check manually with: systemctl status $svc"
+    run sudo systemctl enable --now "$svc" 2>/dev/null || echo "   ⚠️ Failed to enable $svc at boot; check manually with: systemctl status $svc"
   fi
 done
 
@@ -70,14 +85,17 @@ tailscale status >/dev/null 2>&1 || { echo "   Run: sudo tailscale up , then app
 
 info "Initializing the local core and self-checking (language auto-detected from LANG/LC_ALL: zh* -> Chinese, otherwise English; override with XDBRIDGE_LANGUAGE=zh|en)"
 echo "   Current LANG=${LANG:-unset} LC_ALL=${LC_ALL:-unset}"
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge init; xdbridge status"; else
 if [ -n "${XDBRIDGE_LANGUAGE:-}" ]; then
   "$HOME/.local/bin/xdbridge" init --language "$XDBRIDGE_LANGUAGE"
 else
   "$HOME/.local/bin/xdbridge" init
 fi
 "$HOME/.local/bin/xdbridge" status
+fi
 
 info "Installing the connection watchdog (systemd user service, no sudo): auto-detects and self-heals when toggling a proxy breaks Tailscale"
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] write systemd user unit xdbridge-health.service and enable it"; else
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/xdbridge-health.service" <<EOF
 [Unit]
@@ -98,6 +116,8 @@ if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable --n
 else
   echo "   ⚠️ User service failed to start (possibly no systemd user session). Run manually: xdbridge health --watch --interval 60"
 fi
+fi
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge health; xdbridge pair-code"; echo "✅ Dry run complete: nothing was changed. Re-run without --dry-run to install."; exit 0; fi
 "$HOME/.local/bin/xdbridge" health || echo "   ⚠️ Connection is currently unhealthy; see the message above. Try xdbridge health --heal to recover automatically"
 CODE="$("$HOME/.local/bin/xdbridge" pair-code)"
 echo ""

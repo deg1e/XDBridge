@@ -1,5 +1,5 @@
 """Guardrails: allowlist + per-command approval. Reviewed rewrite of DS draft."""
-import re, shlex
+import os, re, shlex, shutil
 from dataclasses import dataclass
 from pathlib import Path
 from .config import Config, effective_language
@@ -44,6 +44,61 @@ DANGEROUS_EN = {
 # argument stays inside the workspace. Everything else in DANGEROUS still
 # needs per-command approval even with read-only off.
 WRITE_COMMANDS = {"touch", "mkdir", "cp", "mv"}
+# XB-03: command identity. Only these directories are trusted for resolving
+# argv[0]; a same-named binary in the workspace or a polluted PATH must never
+# impersonate an allowlisted command.
+TRUSTED_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+TRUSTED_PATH = ":".join(TRUSTED_DIRS)
+def resolve_command(name: str) -> str | None:
+    """Resolve a bare command name to an absolute path inside TRUSTED_DIRS only."""
+    if not name or "/" in name: return None
+    found = shutil.which(name, path=TRUSTED_PATH)
+    if not found: return None
+    rp = str(Path(found).resolve())
+    # The resolved target must also live in a trusted dir (symlink escape check),
+    # except usrmerge symlinks /bin->/usr/bin which resolve inside anyway.
+    if any(rp == d or rp.startswith(d + "/") for d in TRUSTED_DIRS): return found
+    return None
+def clean_env(base=None) -> dict:
+    """Sanitized environment for execution: trusted PATH, no loader/interpreter
+    injection variables (LD_PRELOAD, PYTHONPATH, ...)."""
+    base = os.environ if base is None else base
+    keep = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "SHELL")
+    env = {k: base[k] for k in keep if k in base}
+    env["PATH"] = TRUSTED_PATH
+    return env
+def backup_targets(argv: list[str], workspace: Path) -> list[Path]:
+    """XB-02: existing workspace files a write/overwrite/move/delete command
+    may destroy, to be auto-backed-up before execution."""
+    if not argv: return []
+    cmd = Path(argv[0]).name
+    args = [a for a in argv[1:] if not a.startswith("-")]
+    def inside(a):
+        p = Path(a).expanduser()
+        if not p.is_absolute(): p = workspace / p
+        try: rp = p.resolve(); rp.relative_to(workspace.resolve())
+        except (ValueError, OSError): return None
+        return rp if rp.is_file() else None
+    out = []
+    if cmd in ("rm", "touch", "tee", "chmod", "chown", "truncate", "shred"):
+        out = [inside(a) for a in args]
+    elif cmd in ("cp", "mv", "install", "ln") and len(args) >= 2:
+        srcs, dest = args[:-1], args[-1]
+        dp = Path(dest).expanduser()
+        if not dp.is_absolute(): dp = workspace / dp
+        if dp.is_dir():
+            out = [inside(str(dp / Path(s).name)) for s in srcs]
+        else:
+            out = [inside(dest)]
+        if cmd == "mv": out += [inside(s) for s in srcs]
+    elif cmd == "sed" and any(a.startswith("-i") for a in argv[1:]):
+        out = [inside(a) for a in args[1:]]
+    elif cmd == "dd":
+        out = [inside(a[3:]) for a in argv[1:] if a.startswith("of=")]
+    seen, res = set(), []
+    for x in out:
+        if x and str(x) not in seen: seen.add(str(x)); res.append(x)
+    return res
 CATASTROPHIC = [r"rm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)", r"mkfs", r"dd\s+.*of=/dev/", r":\(\)\s*\{", r">\s*/dev/sd"]
 META = [";","&&","||","|",">","<","`","$(","\n"]
 # Plaintext-password hard block: never receive passwords. A hit blocks outright (no pending approval); logs keep only the redacted version.
@@ -104,12 +159,18 @@ def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool
                         t(lang, "human_password", name=getattr(cfg, 'assistant_name', 'Muse')), [])
     for pat in CATASTROPHIC:
         if re.search(pat, command): return Decision("block", t(lang, "catastrophic"), human, argv)
-    cmd = Path(argv[0]).name
+    if "/" in argv[0] or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+        return Decision("block", t(lang, "path_argv0_blocked"), human, [])
+    cmd = argv[0]
+    resolved = resolve_command(cmd)
+    if resolved: argv = [resolved] + argv[1:]
     has_meta = any(m in command for m in META)
     if cmd == "sudo":
         if not unlock_active: return Decision("approval", t(lang, "sudo_needs_unlock"), human, argv)
         if not approved: return Decision("approval", t(lang, "sudo_needs_approval"), human, argv)
         return Decision("allow", t(lang, "unlocked_approved"), human, argv)
+    if cmd in ALLOWLIST and not resolved and not has_meta:
+        return Decision("block", t(lang, "command_not_trusted"), human, [])
     if cmd in ALLOWLIST and not has_meta:
         if any(a in FORBIDDEN_FLAGS for a in argv[1:]):
             return Decision("approval", t(lang, "dangerous_flag"), human, argv)

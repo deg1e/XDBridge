@@ -397,3 +397,80 @@ class ReadOnlyToggleTest(unittest.TestCase):
         self.assertFalse(r["ok"]); self.assertEqual(r["decision"], "approval"); self.assertIn("pending_id", r)
         self.assertFalse((self.ws / "readonly-on.txt").exists())
         executor.reject_pending(r["pending_id"])
+
+class GptReviewFixTest(unittest.TestCase):
+    """XB-01/02/03/04/05/08 regression tests."""
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+        from core import pending
+        for x in pending.list_all(): pending.remove(x["id"])
+    def test_xb03_path_argv0_rejected(self):
+        for cmd in ("./ls", "/tmp/echo hi", "FOO=bar ls", "../bin/cat x"):
+            self.assertEqual(safety.check(cmd, self.cfg).action, "block", cmd)
+    def test_xb03_trusted_resolution_and_clean_env(self):
+        d = safety.check("echo ok", self.cfg)
+        self.assertTrue(d.argv[0].startswith("/")); self.assertIn(os.path.dirname(d.argv[0]), safety.TRUSTED_DIRS)
+        env = safety.clean_env({"PATH": "/tmp/evil", "LD_PRELOAD": "/tmp/x.so", "PYTHONPATH": "/tmp", "HOME": "/home/u"})
+        self.assertEqual(env["PATH"], safety.TRUSTED_PATH)
+        self.assertNotIn("LD_PRELOAD", env); self.assertNotIn("PYTHONPATH", env)
+        # planted same-name binary in workspace is never executed
+        evil = self.ws / "echo"; evil.write_text("#!/bin/sh\necho PWNED\n"); evil.chmod(0o755)
+        r = executor.run("echo ok", self.cfg)
+        self.assertEqual(r["stdout"].strip(), "ok"); evil.unlink()
+    def test_xb01_sudo_credential_missing_fast_fail(self):
+        from unittest import mock
+        import time as _t
+        from core.config import load_state, save_state
+        s = load_state(); s["unlock_until"] = _t.time() + 900; save_state(s)
+        with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
+            r = executor.run("sudo apt update", self.cfg, approved=True)
+        self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "sudo_credential_missing")
+        self.assertIn("sudo -v", r["stderr"])
+        executor.lock(); self.assertFalse(executor.unlock_active())
+    def test_xb02_auto_backup_before_overwrite_and_delete(self):
+        f = self.ws / "victim.txt"; f.write_text("important")
+        r = executor.run("rm victim.txt", self.cfg, approved=True)
+        self.assertTrue(r["ok"]); self.assertFalse(f.exists()); self.assertEqual(len(r["backups"]), 1)
+        backup.restore(r["backups"][0]["backup"], workspace=self.ws)
+        self.assertEqual(f.read_text(), "important")
+        g = self.ws / "src.txt"; g.write_text("new")
+        r2 = executor.run("cp src.txt victim.txt", self.cfg, approved=True)
+        self.assertEqual(len(r2["backups"]), 1)  # dest backed up before overwrite
+    def test_xb08_restore_traversal_and_symlink_refused(self):
+        import json as _json
+        from core.config import backup_dir
+        f = self.ws / "a2.txt"; f.write_text("v1")
+        meta = backup.backup_before(f)
+        mf = Path(meta["backup"] + ".json"); orig = mf.read_text()
+        tampered = _json.loads(orig); tampered["original"] = "/etc/cron.d/evil"
+        mf.write_text(_json.dumps(tampered))
+        with self.assertRaises(PermissionError): backup.restore(meta["backup"], workspace=self.ws)
+        mf.write_text(orig)
+        with self.assertRaises(PermissionError): backup.restore("/etc/passwd", workspace=self.ws)
+        link = self.ws / "link.txt"
+        if link.exists() or link.is_symlink(): link.unlink()
+        link.symlink_to("/etc/passwd")
+        tampered = _json.loads(orig); tampered["original"] = str(link)
+        mf.write_text(_json.dumps(tampered))
+        with self.assertRaises(PermissionError): backup.restore(meta["backup"], workspace=self.ws)
+        mf.write_text(orig); link.unlink()
+    def test_xb04_xb05_pending_state_machine_and_concurrency(self):
+        from core import pending
+        import threading
+        ids = []
+        def add(i): ids.append(pending.add(f"touch c{i}.txt", "h", "r")["id"])
+        ts = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(pending.list_pending()), 20)  # no lost updates under lock
+        pid = ids[0]
+        with self.assertRaises(ValueError): pending.transition(pid, "succeeded")
+        r = executor.approve_pending(pid, self.cfg)
+        self.assertTrue(r["ok"])
+        item = pending.get(pid)
+        self.assertEqual(item["status"], "succeeded")
+        self.assertEqual([h["status"] for h in item["history"]],
+                         ["pending", "approved", "running", "succeeded"])
+        self.assertNotIn(pid, [x["id"] for x in pending.list_pending()])
+        r2 = executor.reject_pending(ids[1])
+        self.assertTrue(r2["ok"]); self.assertEqual(pending.get(ids[1])["status"], "rejected")

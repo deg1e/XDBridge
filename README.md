@@ -40,6 +40,9 @@ Or install manually, only on the machine you want operated:
 git clone https://github.com/deg1e/XDBridge.git && cd XDBridge && ./install.sh
 ```
 
+先预览不执行：`./install.sh --dry-run` 只打印将要做的每一步，不改动系统。
+Preview first: `./install.sh --dry-run` prints every step without changing the system.
+
 你只需亲自做三步：输一次 sudo 密码、点 Tailscale 登录批准、点 Muse 侧配对确认。
 You only do three things yourself: enter the sudo password once, approve the Tailscale login, confirm pairing in Muse.
 
@@ -54,8 +57,8 @@ You only do three things yourself: enter the sudo password once, approve the Tai
 - 不暴露公网端口，走 Tailscale 私有网络 / No public ports; Tailscale private network only
 - 连接健康检测与自愈（代理开关搅断连接时自动恢复）/ Connection health checks and self-healing (auto-recovery when proxy toggles break the link)
 
-威胁模型：防误操作、防提示注入；不防用户自己打开全权。非生产级防护，重要机器慎用。
-Threat model: guards against mistakes and prompt injection, not against the owner granting full access. Not production-grade protection.
+威胁模型：防误操作、防提示注入；不防用户自己打开全权。日志哈希链是**篡改可检测**，不是绝对不可篡改：有本机写权限的人可以重写整条链。非生产级防护，重要机器慎用。详见 docs/SECURITY.md。
+Threat model: guards against mistakes and prompt injection, not against the owner granting full access. The log hash chain is **tamper-evident, not tamper-proof**: anyone with local write access can rewrite the whole chain. Not production-grade protection. See docs/SECURITY.md.
 
 ## ⛔ 永不接收密码 / Never share your password
 

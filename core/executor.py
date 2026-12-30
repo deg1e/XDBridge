@@ -69,9 +69,16 @@ def run(command: str, cfg: Config, approved: bool = False, source: str = "muse")
         if meta: backups.append(meta)
     start = time.time()
     activity.set_running(display, decision.human)
-    proc = subprocess.Popen(argv, cwd=cfg.workspace_path, env=safety.clean_env(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        proc = subprocess.Popen(argv, cwd=cfg.workspace_path, env=safety.clean_env(),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as e:
+        result = {**base, "ok": False, "exit_code": None, "stdout": "", "stderr": str(e),
+                  "duration_ms": 0, "error_code": "exec_failed", "backups": backups}
+        logger.append({**base, "result": "exec_failed"})
+        activity.set_completed(display, decision.human, "exec_failed", False)
+        return result
     state = load_state(); state["running_pid"] = proc.pid; save_state(state)
     try:
         out, err = proc.communicate(timeout=cfg.timeout_seconds)

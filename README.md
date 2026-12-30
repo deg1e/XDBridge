@@ -74,8 +74,8 @@ Many users want to hand over their sudo password once and be done with it. **Don
 
 ## 实时同步 / Real-time panel sync
 
-面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
-The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
+面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。面板侧的只读开关、临时解锁、一键叫停、保持唤醒、审批决定都由 Muse 读取后执行并回写实际状态；连接期间每约 30 秒心跳一次，超过 90 秒无心跳面板自动判离线（如虚拟机关机），恢复心跳自动变回在线。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
+The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. Panel decisions (read-only toggle, temporary unlock, emergency stop, keep-awake, approvals) are read by Muse, executed, and written back with the actual state; while connected Muse heartbeats about every 30 seconds, and the panel auto-marks the device offline after 90 seconds without heartbeat (e.g. VM powered off), returning to online when heartbeat resumes. This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
 
 ## 反馈 / Feedback
 

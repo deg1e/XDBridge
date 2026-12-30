@@ -67,8 +67,15 @@ def save(cfg: Config) -> Path:
     try: os.chmod(log_dir(), 0o700)
     except OSError: pass
     cfg.workspace_path.mkdir(parents=True, exist_ok=True)
-    p = config_path(); p.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    p = config_path(); _atomic_write(p, json.dumps(asdict(cfg), ensure_ascii=False, indent=2))
     return p
+
+def _atomic_write(p: Path, text: str) -> None:
+    tmp = p.with_suffix(p.suffix + f".tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    try: os.chmod(tmp, 0o600)
+    except OSError: pass
+    os.replace(tmp, p)
 
 def set_workspace(cfg: "Config", raw_path: str) -> dict:
     """Change the workspace: must be an absolute path (~ allowed); created if missing.
@@ -98,8 +105,10 @@ def set_read_only(cfg: "Config", enabled: bool) -> dict:
 
 def load_state() -> dict:
     p = state_path()
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    if not p.exists(): return {}
+    try: return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError): return {}
 
 def save_state(state: dict) -> None:
     home().mkdir(parents=True, exist_ok=True)
-    state_path().write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write(state_path(), json.dumps(state, ensure_ascii=False, indent=2))

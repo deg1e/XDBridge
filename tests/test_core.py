@@ -474,3 +474,17 @@ class GptReviewFixTest(unittest.TestCase):
         self.assertNotIn(pid, [x["id"] for x in pending.list_pending()])
         r2 = executor.reject_pending(ids[1])
         self.assertTrue(r2["ok"]); self.assertEqual(pending.get(ids[1])["status"], "rejected")
+
+class AuditFixTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), language="zh"); save(self.cfg)
+    def test_approved_unknown_command_fails_gracefully(self):
+        r = executor.run("xdbridge-no-such-cmd-xyz --help", self.cfg, approved=True)
+        self.assertFalse(r["ok"]); self.assertEqual(r.get("error_code"), "exec_failed")
+    def test_logger_concurrent_append_chain_intact(self):
+        import threading
+        def add(i): logger.append({"command": f"echo c{i}", "result": "ok"})
+        ts = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        ok, msg = logger.verify(); self.assertTrue(ok, msg)

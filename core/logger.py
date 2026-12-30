@@ -12,7 +12,8 @@ XDBRIDGE_LOG_MAX_BYTES), it is archived as audit-YYYYMMDD-HHMMSS.jsonl(.enc)
 still inside logs/; the new file's first prev links to the old file's last
 hash, so the chain is continuous across files.
 Paged reads decrypt only the needed slice, avoiding full decryption stalls."""
-import base64, hashlib, json, os, re, time
+import base64, fcntl, hashlib, json, os, re, time
+from contextlib import contextmanager
 from pathlib import Path
 from .config import log_dir, log_path, encrypted_log_path, legacy_log_path, log_key_path, home, load
 
@@ -182,7 +183,20 @@ def rotate_if_needed() -> Path | None:
     _ensure_dirs(); _migrate_legacy()
     return _maybe_rotate(_current_path())
 
+@contextmanager
+def _append_lock():
+    _ensure_dirs()
+    lf = open(log_dir() / ".append.lock", "a+")
+    try:
+        fcntl.flock(lf, fcntl.LOCK_EX); yield
+    finally:
+        fcntl.flock(lf, fcntl.LOCK_UN); lf.close()
+
 def append(event: dict, path: Path | None = None) -> dict:
+    with _append_lock():
+        return _append_locked(event, path)
+
+def _append_locked(event: dict, path: Path | None = None) -> dict:
     if path is not None:  # test/explicit path: plaintext, same rotation (archive in same directory)
         path.parent.mkdir(parents=True, exist_ok=True)
         prev = last_hash(path)

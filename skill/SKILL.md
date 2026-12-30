@@ -47,3 +47,12 @@ The Space control panel is the user's window into the machine. The local core ca
 
 ## Tools
 Called over MCP: `run_command` / `status` / `log` / `stop`. Results come back as JSON, including a plain-language explanation and the guardrail decision. `xdbridge sync` exports the full panel snapshot for the sync discipline above.
+
+## Panel requests and heartbeat (sync completeness)
+The panel records user decisions; it does not execute them. Before starting work, and whenever the user says they changed something in the panel, call `getstate` and execute every pending request, then write the result back:
+- Read-only toggle (`setreadonly` pending): run `xdbridge set-readonly on|off`, then `updatereadonlystatus` with the actual state.
+- Temporary unlock (`requestunlock`): run `xdbridge unlock --minutes <5|15|30|45|60>`, remind the user to type `sudo -v` by hand in their own terminal, then sync activity/health. `cancelunlock` means do not unlock; if already unlocked, run `xdbridge lock`.
+- Emergency stop (`requeststop`): run `xdbridge stop` immediately, sync activity to idle and health, then `clearstop` only when the user says work may resume.
+- Keep-awake (`setkeepawake`): apply on the host (no auto-sleep, display off only / restore the user's sleep setting), then `updatekeepawakestatus`. If the host cannot be reached, say so; never pretend it took effect.
+- Approvals (`decideapprovals`): run `xdbridge approve <id>` / `xdbridge reject <id>` for each decided item and sync the outcome per command.
+- Heartbeat/offline: while connected and working, call `heartbeat` about every 30 seconds (and with every sync above). The panel auto-marks the device offline after 90 seconds without heartbeat and back online when heartbeat resumes — so a powered-off VM shows offline without manual sync, and a live session must keep heartbeating or it will falsely show offline.

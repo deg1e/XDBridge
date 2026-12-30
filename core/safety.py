@@ -1,0 +1,123 @@
+"""Guardrails: allowlist + per-command approval. Reviewed rewrite of DS draft."""
+import re, shlex
+from dataclasses import dataclass
+from pathlib import Path
+from .config import Config, effective_language
+from .i18n import t
+
+# Common read-only commands preset (for users unfamiliar with terminals)
+ALLOWLIST = {
+ "echo","pwd","whoami","hostname","date","uname","uptime","id","ls","cat","head","tail",
+ "wc","df","free","lsblk","ps","grep","find","stat","file","du","env","printenv","which","basename","dirname",
+}
+# Commands whose path arguments must stay inside the workspace
+PATH_COMMANDS = {"ls","cat","head","tail","wc","grep","find","stat","file","du"}
+FORBIDDEN_FLAGS = {"-exec","-execdir","-delete","-o","-fprint","--output"}
+DANGEROUS = {
+ "rm":"删除文件或文件夹，删了可能找不回","rmdir":"删除空文件夹","mv":"移动或改名文件，可能覆盖已有文件",
+ "cp":"复制文件，可能覆盖已有文件","mkdir":"新建文件夹","touch":"新建或更新文件时间","chmod":"修改文件权限，可能让文件变得不安全",
+ "chown":"修改文件所有者","sudo":"以管理员权限执行，能改动整个系统","apt":"安装或删除系统软件","apt-get":"安装或删除系统软件",
+ "dpkg":"安装或删除系统软件包","systemctl":"启动、停止或修改系统服务","service":"启动或停止系统服务",
+ "kill":"结束一个正在运行的进程","pkill":"按名字结束进程","shutdown":"关机","reboot":"重启电脑",
+ "dd":"直接读写磁盘，写错会毁掉数据","mkfs":"格式化磁盘，数据全没","mount":"挂载磁盘","umount":"卸载磁盘",
+ "curl":"从网络下载内容","wget":"从网络下载文件","ssh":"远程登录其他机器","scp":"向其他机器传文件",
+ "pip":"安装 Python 软件包","pip3":"安装 Python 软件包","npm":"安装软件包","useradd":"新建系统用户",
+ "passwd":"修改密码","iptables":"修改防火墙规则","crontab":"修改定时任务","tee":"写入文件",
+ "sed":"修改文件内容（带 -i 时直接改原文件）","awk":"处理文本（可能写文件）","python3":"运行 Python 代码，等于任意操作",
+ "python":"运行 Python 代码，等于任意操作","bash":"打开命令行，可做任意操作","sh":"打开命令行，可做任意操作",
+}
+
+DANGEROUS_EN = {
+ "rm":"delete files or folders (may be unrecoverable)","rmdir":"delete an empty folder","mv":"move or rename files (may overwrite)",
+ "cp":"copy files (may overwrite)","mkdir":"create a folder","touch":"create a file or update its timestamp","chmod":"change file permissions (may make files unsafe)",
+ "chown":"change file ownership","sudo":"run with administrator privileges (can change the whole system)","apt":"install or remove system software","apt-get":"install or remove system software",
+ "dpkg":"install or remove system packages","systemctl":"start, stop or modify system services","service":"start or stop system services",
+ "kill":"terminate a running process","pkill":"terminate processes by name","shutdown":"shut down the computer","reboot":"restart the computer",
+ "dd":"read/write disks directly (a mistake can destroy data)","mkfs":"format a disk (all data lost)","mount":"mount a disk","umount":"unmount a disk",
+ "curl":"download content from the network","wget":"download files from the network","ssh":"log in to another machine remotely","scp":"transfer files to another machine",
+ "pip":"install Python packages","pip3":"install Python packages","npm":"install packages","useradd":"create a system user",
+ "passwd":"change a password","iptables":"modify firewall rules","crontab":"modify scheduled tasks","tee":"write to a file",
+ "sed":"edit file contents (with -i it edits in place)","awk":"process text (may write files)","python3":"run Python code (arbitrary operations)",
+ "python":"run Python code (arbitrary operations)","bash":"open a shell (arbitrary operations)","sh":"open a shell (arbitrary operations)",
+}
+CATASTROPHIC = [r"rm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)", r"mkfs", r"dd\s+.*of=/dev/", r":\(\)\s*\{", r">\s*/dev/sd"]
+META = [";","&&","||","|",">","<","`","$(","\n"]
+# Plaintext-password hard block: never receive passwords. A hit blocks outright (no pending approval); logs keep only the redacted version.
+PASSWORD_PATTERNS = [
+ r"sudo\s+(?:-\S+\s+)*-S\b",                      # sudo -S reads the password from a pipe
+ r"\bsshpass\b",                                    # sshpass -p password
+ r"--password(?:=|\s+\S+)",                         # --password=xxx / --password xxx
+ r"(?<!\w)-password(?:=|\s+\S+)",
+ r"\b(?:PGPASSWORD|MYSQL_PWD|SSHPASS)\s*=",
+ r"\bchpasswd\b",
+ r"echo\s+[^|]*\|\s*sudo\b",
+ r"printf\s+[^|]*\|\s*sudo\b",
+]
+def contains_plaintext_password(command: str) -> bool:
+    return any(re.search(pat, command) for pat in PASSWORD_PATTERNS)
+def redact_command(command: str) -> str:
+    """Redaction for logs/plain-language text: never write a suspected password to disk as-is."""
+    out = re.sub(r"(--password(?:=|\s+))\S+", r"\1***", command)
+    out = re.sub(r"((?<!\w)-password(?:=|\s+))\S+", r"\1***", out)
+    out = re.sub(r"(\b(?:PGPASSWORD|MYSQL_PWD|SSHPASS)\s*=)\S+", r"\1***", out)
+    out = re.sub(r"(\bsshpass\s+-p\s*)\S+", r"\1***", out)
+    out = re.sub(r"^\s*(?:echo|printf)\s+[^|]*(\|\s*sudo\b.*)$", r"echo *** \1", out)
+    return out
+
+@dataclass
+class Decision:
+    action: str  # allow | approval | block
+    reason: str
+    human: str
+    argv: list[str]
+
+def humanize(argv: list[str], assistant_name: str = "Muse", language: str = "zh") -> str:
+    if not argv: return t(language, "empty_command")
+    cmd = Path(argv[0]).name
+    joined = " ".join(argv)
+    if cmd in DANGEROUS:
+        desc = DANGEROUS[cmd] if language == "zh" else DANGEROUS_EN.get(cmd, DANGEROUS[cmd])
+        return t(language, "human_dangerous", name=assistant_name, desc=desc, cmd=joined)
+    if cmd in ALLOWLIST: return t(language, "human_readonly", name=assistant_name, cmd=joined)
+    return t(language, "human_unknown", name=assistant_name, cmd=joined)
+
+def _path_ok(arg: str, workspace: Path) -> bool:
+    if arg.startswith("-"): return True
+    p = Path(arg).expanduser()
+    if not p.is_absolute(): p = workspace / p
+    try: p.resolve().relative_to(workspace)
+    except ValueError: return False
+    return True
+
+def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool = False) -> Decision:
+    try: argv = shlex.split(command)
+    except ValueError as e: lang = effective_language(cfg); return Decision("block", t(lang, "parse_failed", err=e), t(lang, "bad_format"), [])
+    lang = effective_language(cfg)
+    if not argv: return Decision("block", t(lang, "empty_command"), t(lang, "empty_command"), argv)
+    human = humanize(argv, getattr(cfg, 'assistant_name', 'Muse'), lang)
+    if contains_plaintext_password(command):
+        return Decision("block", t(lang, "password_blocked", name=getattr(cfg, 'assistant_name', 'Muse')),
+                        t(lang, "human_password", name=getattr(cfg, 'assistant_name', 'Muse')), [])
+    for pat in CATASTROPHIC:
+        if re.search(pat, command): return Decision("block", t(lang, "catastrophic"), human, argv)
+    cmd = Path(argv[0]).name
+    has_meta = any(m in command for m in META)
+    if cmd == "sudo":
+        if not unlock_active: return Decision("approval", t(lang, "sudo_needs_unlock"), human, argv)
+        if not approved: return Decision("approval", t(lang, "sudo_needs_approval"), human, argv)
+        return Decision("allow", t(lang, "unlocked_approved"), human, argv)
+    if cmd in ALLOWLIST and not has_meta:
+        if any(a in FORBIDDEN_FLAGS for a in argv[1:]):
+            return Decision("approval", t(lang, "dangerous_flag"), human, argv)
+        if cmd in PATH_COMMANDS:
+            for a in argv[1:]:
+                if not a.startswith("-") and not _path_ok(a, cfg.workspace_path):
+                    return Decision("approval", t(lang, "path_escape"), human, argv)
+        if cmd in ("env","printenv") and len(argv) > 1:
+            return Decision("approval", t(lang, "env_leak"), human, argv)
+        return Decision("allow", t(lang, "allowlist_readonly"), human, argv)
+    if cfg.read_only and cmd in DANGEROUS and not approved:
+        return Decision("approval", t(lang, "readonly_dangerous"), human, argv)
+    if not approved:
+        return Decision("approval", t(lang, "not_allowlisted"), human, argv)
+    return Decision("allow", t(lang, "approved_once"), human, argv)

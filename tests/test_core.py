@@ -1,0 +1,302 @@
+import os, sys, tempfile, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_tmp = tempfile.mkdtemp(); os.environ["XDBRIDGE_HOME"] = _tmp
+from core.config import Config, save
+from core import safety, logger, backup, executor, pair
+
+class CoreTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), language="zh"); save(self.cfg)
+    def test_allowlist_echo(self):
+        self.assertEqual(safety.check("echo ok", self.cfg).action, "allow")
+        self.assertTrue(executor.run("echo ok", self.cfg)["ok"])
+    def test_dangerous_blocked_without_approval(self):
+        r = executor.run("rm -rf x", self.cfg)
+        self.assertFalse(r["ok"]); self.assertEqual(r["decision"], "approval")
+    def test_catastrophic_blocked_even_approved(self):
+        self.assertEqual(safety.check("rm -rf /", self.cfg, approved=True).action, "block")
+    def test_path_escape_needs_approval(self):
+        self.assertEqual(safety.check("cat /etc/passwd", self.cfg).action, "approval")
+    def test_sudo_needs_unlock(self):
+        self.assertEqual(safety.check("sudo apt update", self.cfg, approved=True).action, "approval")
+    def test_hash_chain(self):
+        logger.append({"command": "echo ok", "result": "ok"})
+        ok, _ = logger.verify(); self.assertTrue(ok)
+    def test_backup_restore(self):
+        f = self.ws / "a.txt"; f.write_text("v1")
+        meta = backup.backup_before(f); f.write_text("v2")
+        backup.restore(meta["backup"]); self.assertEqual(f.read_text(), "v1")
+    def test_pair_once(self):
+        code = pair.new_code(); self.assertTrue(pair.verify(code)); self.assertFalse(pair.verify(code))
+
+if __name__ == "__main__":
+    unittest.main()
+
+class NewFeaturesTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_system_info_fields(self):
+        from core.config import system_info
+        info = system_info()
+        self.assertTrue(info["hostname"]); self.assertIn("os_name", info); self.assertIn("os_version", info)
+    def test_assistant_name_in_human(self):
+        d = safety.check("rm -rf x", self.cfg)
+        self.assertIn("小豆 想删除", d.human); self.assertNotIn("Muse 想", d.human)
+        self.assertEqual(Config().assistant_name, "Muse")  # open-source default must not hardcode a personal assistant name
+    def test_pending_approve_reject(self):
+        from core import pending
+        r1 = executor.run("touch pending-a.txt", self.cfg)
+        r2 = executor.run("touch pending-b.txt", self.cfg)
+        self.assertIn("pending_id", r1); self.assertIn("pending_id", r2)
+        ids = [x["id"] for x in pending.list_pending()]
+        self.assertIn(r1["pending_id"], ids); self.assertIn(r2["pending_id"], ids)
+        ok = executor.approve_pending(r1["pending_id"], self.cfg)
+        self.assertTrue(ok["ok"]); self.assertTrue((self.ws / "pending-a.txt").exists())
+        self.assertTrue(executor.reject_pending(r2["pending_id"])["ok"])
+        self.assertFalse((self.ws / "pending-b.txt").exists())
+        self.assertNotIn(r1["pending_id"], [x["id"] for x in pending.list_pending()])
+    def test_unlock_tiers(self):
+        from core.cli import main
+        self.assertEqual(main(["unlock", "--minutes", "10", "--local-auth"]), 2)
+        self.assertEqual(main(["unlock", "--minutes", "15", "--local-auth"]), 0)
+        main(["lock"])
+    def test_log_permissions_and_encryption(self):
+        import stat
+        from core.config import log_dir, encrypted_log_path, log_key_path
+        logger.append({"command": "echo secret-test", "result": "ok"})
+        self.assertEqual(stat.S_IMODE(log_dir().stat().st_mode), 0o700)
+        if logger.crypto_available():
+            self.assertTrue(logger.is_encrypted())
+            self.assertTrue(encrypted_log_path().exists())
+            self.assertEqual(stat.S_IMODE(encrypted_log_path().stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(log_key_path().stat().st_mode), 0o600)
+            self.assertNotIn("secret-test", encrypted_log_path().read_text())
+            self.assertTrue(any("secret-test" in str(e) for e in logger.read_all()))
+        else:
+            self.skipTest("no cryptography in this environment: encrypted round-trip is verified on Kali; here only the plaintext fallback + permissions are checked")
+        ok, _ = logger.verify(); self.assertTrue(ok)
+
+class LanguageActivityTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_detect_language(self):
+        from core.i18n import detect_language
+        self.assertEqual(detect_language({"LANG": "zh_CN.UTF-8"}), "zh")
+        self.assertEqual(detect_language({"LC_ALL": "zh_TW.UTF-8", "LANG": "en_US.UTF-8"}), "zh")
+        self.assertEqual(detect_language({"LANG": "en_US.UTF-8"}), "en")
+        self.assertEqual(detect_language({}), "en")
+    def test_init_language_override_and_status(self):
+        import io, json, contextlib
+        from core.cli import main
+        from core.config import load
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["init", "--language", "en"]), 0)
+        self.assertEqual(load().language, "en")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        st = json.loads(out.getvalue())
+        self.assertEqual(st["language"], "en"); self.assertIn("activity", st)
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["init", "--language", "zh"])
+        self.assertEqual(load().language, "zh")
+    def test_english_human_and_reason(self):
+        cfg_en = Config(workspace=str(self.ws), assistant_name="小豆", language="en")
+        d = safety.check("rm -rf x", cfg_en)
+        self.assertIn("小豆 wants to delete", d.human)  # the name is not translated
+        self.assertIn("Read-only by default", d.reason)
+        d2 = safety.check("echo ok", cfg_en)
+        self.assertIn("view information (read-only)", d2.human)
+        self.assertEqual(d2.reason, "Allowlisted read-only command")
+    def test_activity_flow(self):
+        from core import activity, pending
+        for x in list(pending.list_pending()):
+            pending.remove(x["id"])
+        r = executor.run("touch activity-a.txt", self.cfg)
+        act = activity.get_activity()
+        self.assertEqual(act["status"], "waiting_approval")
+        self.assertIn("touch activity-a.txt", act["task_human"])
+        self.assertTrue(act["started_at"])
+        ok = executor.approve_pending(r["pending_id"], self.cfg)
+        self.assertTrue(ok["ok"])
+        act = activity.get_activity()
+        self.assertEqual(act["status"], "idle")
+        self.assertEqual(act["last_completed"]["result"], "ok")
+        self.assertTrue(act["last_completed"]["finished_at"])
+        executor.run("echo ok", self.cfg)
+        act = activity.get_activity()
+        self.assertEqual(act["status"], "idle")
+        self.assertEqual(act["last_completed"]["command"], "echo ok")
+    def test_activity_cli(self):
+        import io, json, contextlib
+        from core.cli import main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["activity"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertIn(data["status"], ("idle", "running", "waiting_approval"))
+        self.assertIn("小豆", data["label"]); self.assertEqual(data["language"], "zh")
+
+class SetWorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_set_workspace_creates_and_persists(self):
+        import io, json, contextlib
+        from core.cli import main
+        from core.config import load
+        new_ws = Path(_tmp) / "new-ws"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["set-workspace", str(new_ws)]), 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["ok"]); self.assertTrue(data["created"])
+        self.assertEqual(data["workspace"], str(new_ws.resolve()))
+        self.assertEqual(data["previous_workspace"], str(self.ws))
+        self.assertTrue(new_ws.is_dir())
+        self.assertEqual(load().workspace, str(new_ws.resolve()))  # written back to config
+        # status reflects the new value
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["status"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["workspace"], str(new_ws.resolve()))
+        # logged
+        entries = [e for e in logger.read_all() if e.get("decision") == "set_workspace"]
+        self.assertTrue(entries); self.assertIn(str(new_ws.resolve()), entries[-1]["human"])
+        # change back to the original directory (exists, created=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["set-workspace", str(self.ws)]), 0)
+        self.assertFalse(json.loads(out.getvalue())["created"])
+    def test_set_workspace_rejects_relative_and_file(self):
+        import io, contextlib
+        from core.cli import main
+        from core.config import load
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main(["set-workspace", "relative/path"]), 2)
+        self.assertIn("绝对路径", err.getvalue())
+        f = Path(_tmp) / "a-file.txt"; f.write_text("x")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main(["set-workspace", str(f)]), 2)
+        self.assertIn("不是文件夹", err.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main(["set-workspace", "/"]), 2)
+        self.assertEqual(load().workspace, str(self.ws))  # failure leaves config unchanged
+
+class PasswordHardRuleTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_plaintext_password_blocked_and_redacted(self):
+        for cmd in ["echo fakepass123 | sudo -S apt update",
+                    "mysql --password=fakepass123 -e 'select 1'",
+                    "sshpass -p fakepass123 ssh user@host",
+                    "PGPASSWORD=fakepass123 psql -c 'select 1'"]:
+            d = safety.check(cmd, self.cfg, approved=True, unlock_active=True)
+            self.assertEqual(d.action, "block", cmd)
+            self.assertIn("明文密码", d.reason)
+            self.assertNotIn("fakepass123", d.human)
+            r = executor.run(cmd, self.cfg, approved=True)
+            self.assertFalse(r["ok"]); self.assertNotIn("fakepass123", r["command"])
+        entries = logger.read_all()
+        self.assertTrue(any(e.get("decision") == "block" for e in entries))
+        self.assertNotIn("fakepass123", str(entries))  # logs must never contain a plaintext password
+    def test_normal_sudo_not_password_blocked(self):
+        d = safety.check("sudo apt update", self.cfg)
+        self.assertEqual(d.action, "approval")  # goes through unlock + approval, not the password block
+
+class HealthTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+        from core.config import load_state, save_state
+        s = load_state(); s.pop("health", None); save_state(s)
+    def _runner(self, online=True):
+        import json as _json
+        def run(args):
+            if args[:2] == ["tailscale", "status"]:
+                state = "Running" if online else "Stopped"
+                ips = ["100.1.2.3"] if online else []
+                return 0, _json.dumps({"BackendState": state, "Self": {"TailscaleIPs": ips}}), ""
+            if args[:2] == ["systemctl", "is-active"]:
+                return (0, "active", "") if args[2] == "ssh" else (3, "inactive", "")
+            return 1, "", "unknown"
+        return run
+    def test_proxy_detect_and_mask(self):
+        from core import health
+        p = health.detect_proxy({"https_proxy": "http://user:secret@127.0.0.1:7890", "ALL_PROXY": "socks5://127.0.0.1:7891"})
+        self.assertTrue(p["proxy_detected"]); self.assertNotIn("secret", str(p["proxy_vars"]))
+        self.assertFalse(health.detect_proxy({})["proxy_detected"])
+    def test_health_structure_and_proxy_change(self):
+        from core import health
+        h1 = health.check_health(cfg=self.cfg, env={}, runner=self._runner(True))
+        for k in ("tailscale_online", "ssh_active", "proxy_detected", "proxy_changed", "healing", "last_check", "message"):
+            self.assertIn(k, h1)
+        self.assertTrue(h1["tailscale_online"]); self.assertFalse(h1["proxy_changed"])
+        h2 = health.check_health(cfg=self.cfg, env={"https_proxy": "http://127.0.0.1:7890"}, runner=self._runner(True))
+        self.assertTrue(h2["proxy_detected"]); self.assertTrue(h2["proxy_changed"])
+        self.assertIn("代理", h2["message"])
+    def test_heal_not_needed_when_healthy(self):
+        from core import health
+        calls = []
+        base = self._runner(True)
+        def run(args): calls.append(args); return base(args)
+        r = health.heal(cfg=self.cfg, env={}, runner=run)
+        self.assertEqual(r["healing"], "not_needed")
+        self.assertFalse(any("restart" in " ".join(c) for c in calls))  # no needless restarts when healthy
+    def test_heal_needs_user_when_no_passwordless_fix(self):
+        from core import health
+        r = health.heal(cfg=self.cfg, env={}, runner=self._runner(False))
+        self.assertEqual(r["healing"], "needs_user"); self.assertTrue(r["needs_password"])
+        self.assertIn("亲手", r["message"])
+    def test_watch_logs_change(self):
+        from core import health
+        out = []
+        health.watch(interval=5, iterations=1, cfg=self.cfg, env={}, runner=self._runner(True),
+                     sleep=lambda s: None, emit=lambda *a, **k: out.append(a[0]))
+        self.assertEqual(len(out), 1); self.assertIn("tailscale_online", out[0])
+
+class LogRotationTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        save(Config(workspace=str(self.ws), language="zh"))
+        os.environ["XDBRIDGE_LOG_MAX_ENTRIES"] = "5"
+        os.environ["XDBRIDGE_LOG_MAX_BYTES"] = str(10 * 1024 * 1024)
+    def tearDown(self):
+        os.environ.pop("XDBRIDGE_LOG_MAX_ENTRIES", None)
+        os.environ.pop("XDBRIDGE_LOG_MAX_BYTES", None)
+    def test_rotation_cross_file_chain_and_pagination(self):
+        before = logger.count_entries()
+        archives_before = len(logger.archive_paths())
+        for i in range(12):
+            logger.append({"command": f"echo rot-{i}", "result": "ok"})
+        self.assertEqual(logger.count_entries(), before + 12)
+        self.assertGreater(len(logger.archive_paths()), archives_before)
+        for p in logger.archive_paths():
+            self.assertRegex(p.name, r"^audit-\d{8}-\d{6}(-\d+)?\.jsonl(\.enc)?$")
+            self.assertEqual(oct(p.stat().st_mode)[-3:], "600")
+        ok, msg = logger.verify(); self.assertTrue(ok, msg)  # hash chain across files
+        page1 = logger.read_page(limit=5, offset=0)
+        page2 = logger.read_page(limit=5, offset=5)
+        self.assertEqual([e["command"] for e in page1],
+                         [f"echo rot-{i}" for i in range(7, 12)])
+        self.assertEqual([e["command"] for e in page2],
+                         [f"echo rot-{i}" for i in range(2, 7)])
+        st = logger.stats()
+        self.assertEqual(st["log_entries"], before + 12)
+        self.assertGreaterEqual(st["log_archives"], 1)
+    def test_size_rotation(self):
+        os.environ["XDBRIDGE_LOG_MAX_ENTRIES"] = "100000"
+        os.environ["XDBRIDGE_LOG_MAX_BYTES"] = "200"
+        archives_before = len(logger.archive_paths())
+        for i in range(4):
+            logger.append({"command": f"echo size-{i}", "result": "ok", "pad": "x" * 100})
+        self.assertGreater(len(logger.archive_paths()), archives_before)
+        ok, msg = logger.verify(); self.assertTrue(ok, msg)

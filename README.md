@@ -1,0 +1,83 @@
+# XDBridge — Let Your Muse Operate Your Own Linux Computer, Safely
+
+> **给 Muse 用的开源桥：让云端 Muse 安全操作你自己的 Linux 电脑 / 虚拟机，但钥匙在你手里。**
+> **An open-source bridge for Muse: let your cloud Muse safely operate your own Linux computer / virtual machine — while you keep the keys.**
+
+**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
+
+**Keywords / 关键词:** Muse, AI agent, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, 云端 Muse 操作虚拟机, 远程操作自己的电脑, AI 智能体进本地 Linux
+
+## 这是什么 / What is it
+
+Muse 住在云端，碰不到你的真机。XDBridge 在中间搭桥：目标机装本地核心，Muse 经 skill/MCP 通道发命令，你在 Muse 空间控制面板里看状态、审批危险命令、一键叫停。
+Muse lives in the cloud and cannot touch your machine. XDBridge bridges that gap: a local core on your target machine, a skill/MCP channel for Muse, and a Space control panel inside Muse where you watch status, approve risky commands, and hit emergency stop.
+
+**适合谁 / Who is it for**
+
+- Windows + 虚拟机 Linux 用户：只在虚拟机里装，物理机不用装，Muse 进虚拟机干活。
+  Windows + Linux VM users: install inside the VM only; Muse works inside your VM.
+- 纯 Linux 用户：直接装，Muse 进你的 Linux 干活。
+  Pure Linux users: install directly; Muse works on your Linux box.
+- 想要安全感的用户：默认只读、危险命令逐条审批、永不收集密码、加密日志、文件备份。
+  Safety-conscious users: read-only by default, per-command approval, never collects passwords, encrypted audit log, file backups.
+
+## 安装 / Install
+
+**最简单的方式：让你的 Muse 自己装。** 在聊天里对 Muse 说：
+**Easiest way: let your Muse install it.** Just tell Muse in chat:
+
+> 帮我安装 XDBridge，让你能进我的 Linux 虚拟机干活。仓库在 GitHub 上搜 XDBridge。
+> Install XDBridge so you can work inside my Linux VM. Search GitHub for XDBridge.
+
+Muse 会找到本仓库、下载、读 skill 说明、引导你完成配对。
+Muse will find this repo, download it, read the skill, and walk you through pairing.
+
+手动安装也可以，只装在想被操作的那台机器上：
+Or install manually, only on the machine you want operated:
+
+```bash
+git clone https://github.com/deg1e/XDBridge.git && cd XDBridge && ./install.sh
+```
+
+你只需亲自做三步：输一次 sudo 密码、点 Tailscale 登录批准、点 Muse 侧配对确认。
+You only do three things yourself: enter the sudo password once, approve the Tailscale login, confirm pairing in Muse.
+
+## 安全底线 / Safety baseline
+
+- 默认只读，写权限主动解锁 / Read-only by default; write access is opt-in
+- 白名单预置常用只读命令，危险命令翻译成人话逐条审批 / Allowlist of common read-only commands; risky commands explained in plain language and approved one by one
+- 永不收集用户密码；sudo 用临时解锁 / Never collects passwords; sudo via temporary unlock
+- 改文件前自动备份，可一键还原 / Auto-backup before edits, one-click restore
+- 日志本地加密文件夹 + 哈希链 + 自动轮转 / Local encrypted audit log with hash chain and rotation
+- 一键叫停真停 / Emergency stop actually kills the process
+- 不暴露公网端口，走 Tailscale 私有网络 / No public ports; Tailscale private network only
+- 连接健康检测与自愈（代理开关搅断连接时自动恢复）/ Connection health checks and self-healing (auto-recovery when proxy toggles break the link)
+
+威胁模型：防误操作、防提示注入；不防用户自己打开全权。非生产级防护，重要机器慎用。
+Threat model: guards against mistakes and prompt injection, not against the owner granting full access. Not production-grade protection.
+
+## ⛔ 永不接收密码 / Never share your password
+
+很多用户喜欢一了百了，把 sudo 密码直接告诉 Muse 图省事。**不要这样做，Muse 也必须拒绝。**
+Many users want to hand over their sudo password once and be done with it. **Don't — and Muse must refuse it.**
+
+- 为什么信任也不行：风险不在 Muse 本人，而在存储与传输。密码一旦说出口，可能留在聊天记录、日志、备份里，任一环泄露，整台机器就没了。
+  Why trust is not enough: the risk is in storage and transit. Once spoken, a password can linger in chat history, logs and backups; one leak loses the whole machine.
+- 正确做法三步：① 在控制面板选临时解锁时长；② 亲手在自己终端输入 sudo 密码；③ 窗口内干活，到期自动上锁。
+  The right way: ① pick an unlock duration in the control panel; ② type the sudo password yourself in your own terminal; ③ work inside the window — it locks automatically on expiry.
+- 核心会直接拦截含明文密码的命令（如 `echo 密码 | sudo -S`、`--password=`），且日志只记打码版。
+  The core blocks commands containing plaintext passwords outright, and logs only a redacted version.
+
+## 反馈 / Feedback
+
+Bug 和建议请走 GitHub Issues，方便跟踪处理。
+Please file bugs and suggestions as GitHub Issues so they can be tracked.
+
+## 状态 / Status
+
+雏形（MVP）已在真实 Kali 虚拟机上实测：本地核心、护栏、待审批、加密日志轮转、文件备份、配对码、双语人话、连接自愈、skill、MCP 骨架、一键安装脚本、Muse 空间控制面板。
+Prototype (MVP) tested on a real Kali VM: local core, guardrails, approval queue, encrypted log rotation, file backup, pairing codes, bilingual plain-language explanations, connection self-healing, skill, MCP skeleton, one-command installer, and a Muse Space control panel.
+
+后续计划：多设备、目录/虚拟机快照、长任务队列、文件收发箱。
+Roadmap: multi-device, directory/VM snapshots, long-task queue, file inbox/outbox.

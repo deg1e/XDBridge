@@ -9,7 +9,9 @@ from core.config import load
 from core import executor, logger
 
 TOOLS = [
- {"name": "run_command", "description": "Run one command through guardrails", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "approved": {"type": "boolean"}}, "required": ["command"]}},
+ {"name": "run_command", "description": "Run one command through guardrails; dangerous commands return a pending_id for user approval (approval cannot be passed in)", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
+ {"name": "approve_pending", "description": "Execute a pending item the user approved in the panel, by its id", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+ {"name": "reject_pending", "description": "Reject a pending item by its id", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
  {"name": "status", "description": "Device/core status", "inputSchema": {"type": "object", "properties": {}}},
  {"name": "log", "description": "Recent audit log entries", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
  {"name": "stop", "description": "Emergency stop: kill running process and lock", "inputSchema": {"type": "object", "properties": {}}},
@@ -17,7 +19,9 @@ TOOLS = [
 
 def call(name, args):
     cfg = load()
-    if name == "run_command": return executor.run(args["command"], cfg, approved=bool(args.get("approved")))
+    if name == "run_command": return executor.run(args["command"], cfg)
+    if name == "approve_pending": return executor.approve_pending(args["id"], cfg)
+    if name == "reject_pending": return executor.reject_pending(args["id"])
     if name == "status": return {"workspace": cfg.workspace, "read_only": cfg.read_only, "paired": cfg.paired, "unlock_active": executor.unlock_active()}
     if name == "log": return {"entries": logger.read_all()[-int(args.get("n", 20)):]}
     if name == "stop": return executor.stop()

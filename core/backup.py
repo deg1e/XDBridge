@@ -2,7 +2,9 @@ import json, shutil, time
 from pathlib import Path
 from .config import backup_dir, load
 
-def backup_before(path: str | Path) -> dict | None:
+def backup_before(path: str | Path, task_id: str | None = None) -> dict | None:
+    """Back up one existing file. Returns None if there is nothing to back up;
+    raises OSError if the backup itself fails (callers must abort the edit)."""
     src = Path(path).expanduser()
     if not src.exists() or not src.is_file(): return None
     d = backup_dir(); d.mkdir(parents=True, exist_ok=True)
@@ -11,7 +13,8 @@ def backup_before(path: str | Path) -> dict | None:
     n = 1
     while dest.exists(): n += 1; dest = d / f"{stamp}-{n}__{src.name}"
     shutil.copy2(src, dest)
-    meta = {"backup": str(dest), "original": str(src.resolve()), "ts": stamp}
+    meta = {"backup": str(dest), "original": str(src.resolve()), "ts": stamp,
+            "task_id": task_id, "result": "ok"}
     (Path(str(dest) + ".json")).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return meta
 

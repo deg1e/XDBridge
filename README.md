@@ -50,7 +50,7 @@ You only do three things yourself: enter the sudo password once, approve the Tai
 
 - 默认只读，写权限主动解锁 / Read-only by default; write access is opt-in
 - 白名单预置常用只读命令，危险命令翻译成人话逐条审批 / Allowlist of common read-only commands; risky commands explained in plain language and approved one by one
-- 永不收集用户密码；sudo 用临时解锁 / Never collects passwords; sudo via temporary unlock
+- 永不收集用户密码；sudo 临时解锁须先亲手 `sudo -v`，核心验证真实凭据缓存才开窗，审批绑定待审批项不可伪造 / Never collects passwords; sudo unlock requires your own `sudo -v` first and the core verifies the real credential cache; approvals are bound to pending items and cannot be forged
 - 改文件前自动备份，可一键还原 / Auto-backup before edits, one-click restore
 - 日志本地加密文件夹 + 哈希链 + 自动轮转 / Local encrypted audit log with hash chain and rotation
 - 一键叫停真停 / Emergency stop actually kills the process

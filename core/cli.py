@@ -1,7 +1,7 @@
 import argparse, json, sys, time
-from .config import load, save, load_state, save_state, home, system_info, log_dir, effective_language, set_workspace, set_read_only
+from .config import load, save, home, system_info, log_dir, effective_language, set_workspace, set_read_only, CorruptFileError
 from .i18n import detect_language, t
-from . import executor, logger, pair, backup, pending, activity, health, sync
+from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xdbridge", description="XDBridge local core (community open source, unofficial)")
@@ -12,12 +12,13 @@ def main(argv=None) -> int:
     sub.add_parser("pair-code"); sub.add_parser("backups"); sub.add_parser("pending")
     ap = sub.add_parser("approve"); ap.add_argument("id")
     rj = sub.add_parser("reject"); rj.add_argument("id")
-    r = sub.add_parser("run"); r.add_argument("command"); r.add_argument("--approve", action="store_true", help="simulate per-command approval already given in the Space")
+    r = sub.add_parser("run", help="run one command through guardrails; dangerous commands enter the pending queue (approval cannot be passed as a flag)")
+    r.add_argument("command")
     l = sub.add_parser("log"); l.add_argument("--verify", action="store_true")
     l.add_argument("-n", "--limit", type=int, default=20, help="show the latest N entries (default 20)")
     l.add_argument("--offset", type=int, default=0, help="skip the latest N entries before showing (pagination)")
     u = sub.add_parser("unlock"); u.add_argument("--minutes", type=int, default=15)
-    u.add_argument("--local-auth", action="store_true", help="password authentication already done locally (the password never passes through XDBridge)")
+    u.add_argument("--local-auth", action="store_true", help="deprecated and ignored: unlock now verifies the real sudo credential cache (run sudo -v yourself first)")
     b = sub.add_parser("backup"); b.add_argument("path")
     rs = sub.add_parser("restore"); rs.add_argument("backup_path")
     v = sub.add_parser("pair-verify"); v.add_argument("code")
@@ -30,7 +31,17 @@ def main(argv=None) -> int:
     sr.add_argument("state", choices=["on", "off"])
     sy = sub.add_parser("sync", help="export one JSON snapshot (device/activity/health/pending/recent logs, bilingual) for Muse to push to the Space panel")
     sy.add_argument("-n", "--limit", type=int, default=20, help="recent log entries to include (default 20)")
-    a = p.parse_args(argv); cfg = load()
+    ka = sub.add_parser("keep-awake", help="prevent auto-sleep (Linux/systemd only; unsupported platforms fail explicitly)")
+    ka.add_argument("state", choices=["on", "off"])
+    a = p.parse_args(argv)
+    try:
+        return _dispatch(a)
+    except CorruptFileError as e:
+        print(json.dumps({"ok": False, "error_code": "corrupt_file", "error": str(e)}, ensure_ascii=False))
+        return 2
+
+def _dispatch(a) -> int:
+    cfg = load()
     name = cfg.assistant_name
 
     if a.cmd == "init":
@@ -67,7 +78,7 @@ def main(argv=None) -> int:
         result = executor.reject_pending(a.id)
         print(json.dumps(result, ensure_ascii=False)); return 0 if result.get("ok") else 2
     elif a.cmd == "run":
-        result = executor.run(a.command, cfg, approved=a.approve)
+        result = executor.run(a.command, cfg)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 2
     elif a.cmd == "log":
@@ -79,14 +90,18 @@ def main(argv=None) -> int:
     elif a.cmd == "lock":
         print(json.dumps(executor.lock(), ensure_ascii=False))
     elif a.cmd == "unlock":
-        if a.minutes not in executor.UNLOCK_MINUTES:
-            print(t(effective_language(cfg), "unlock_tiers", tiers="/".join(str(x) for x in executor.UNLOCK_MINUTES), minutes=a.minutes), file=sys.stderr); return 2
-        if not a.local_auth:
-            print(t(effective_language(cfg), "unlock_auth", name=name), file=sys.stderr); return 2
-        s = load_state(); s["unlock_until"] = time.time() + a.minutes * 60; save_state(s)
-        logger.append({"command": "", "human": t(effective_language(cfg), "unlock_log", minutes=a.minutes), "source": "user", "decision": "unlock", "result": "ok"})
-        print(json.dumps({"unlocked_minutes": a.minutes,
-                          "message": t(effective_language(cfg), "unlock_done", minutes=a.minutes, name=name)}, ensure_ascii=False))
+        # --local-auth is accepted for compatibility but proves nothing and is
+        # ignored: unlock verifies the real sudo credential cache instead.
+        result = executor.unlock(a.minutes, cfg)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok") else 2
+    elif a.cmd == "keep-awake":
+        result = keepawake.set_keep_awake(a.state == "on", cfg)
+        logger.append({"command": f"keep-awake {a.state}", "human": f"keep-awake {a.state}",
+                       "source": "user", "decision": "keep_awake",
+                       "result": "ok" if result.get("ok") else result.get("error_code", "failed")})
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok") else 2
     elif a.cmd == "pair-code": print(pair.new_code())
     elif a.cmd == "pair-verify":
         ok = pair.verify(a.code)

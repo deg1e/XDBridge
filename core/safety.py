@@ -8,7 +8,7 @@ from .i18n import t
 # Common read-only commands preset (for users unfamiliar with terminals)
 ALLOWLIST = {
  "echo","pwd","whoami","hostname","date","uname","uptime","id","ls","cat","head","tail",
- "wc","df","free","lsblk","ps","grep","find","stat","file","du","env","printenv","which","basename","dirname",
+ "wc","df","free","lsblk","ps","grep","find","stat","file","du","which","basename","dirname",
 }
 # Commands whose path arguments must stay inside the workspace
 PATH_COMMANDS = {"ls","cat","head","tail","wc","grep","find","stat","file","du"}
@@ -23,7 +23,7 @@ DANGEROUS = {
  "curl":"从网络下载内容","wget":"从网络下载文件","ssh":"远程登录其他机器","scp":"向其他机器传文件",
  "pip":"安装 Python 软件包","pip3":"安装 Python 软件包","npm":"安装软件包","useradd":"新建系统用户",
  "passwd":"修改密码","iptables":"修改防火墙规则","crontab":"修改定时任务","tee":"写入文件",
- "sed":"修改文件内容（带 -i 时直接改原文件）","awk":"处理文本（可能写文件）","python3":"运行 Python 代码，等于任意操作",
+ "env":"查看环境变量，可能泄露密钥与令牌","printenv":"查看环境变量，可能泄露密钥与令牌","sed":"修改文件内容（带 -i 时直接改原文件）","awk":"处理文本（可能写文件）","python3":"运行 Python 代码，等于任意操作",
  "python":"运行 Python 代码，等于任意操作","bash":"打开命令行，可做任意操作","sh":"打开命令行，可做任意操作",
 }
 
@@ -37,7 +37,7 @@ DANGEROUS_EN = {
  "curl":"download content from the network","wget":"download files from the network","ssh":"log in to another machine remotely","scp":"transfer files to another machine",
  "pip":"install Python packages","pip3":"install Python packages","npm":"install packages","useradd":"create a system user",
  "passwd":"change a password","iptables":"modify firewall rules","crontab":"modify scheduled tasks","tee":"write to a file",
- "sed":"edit file contents (with -i it edits in place)","awk":"process text (may write files)","python3":"run Python code (arbitrary operations)",
+ "env":"read environment variables (may leak keys and tokens)","printenv":"read environment variables (may leak keys and tokens)","sed":"edit file contents (with -i it edits in place)","awk":"process text (may write files)","python3":"run Python code (arbitrary operations)",
  "python":"run Python code (arbitrary operations)","bash":"open a shell (arbitrary operations)","sh":"open a shell (arbitrary operations)",
 }
 # Ordinary writes: allowed directly only when read-only is off and every path
@@ -178,8 +178,6 @@ def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool
             for a in argv[1:]:
                 if not a.startswith("-") and not _path_ok(a, cfg.workspace_path):
                     return Decision("approval", t(lang, "path_escape"), human, argv)
-        if cmd in ("env","printenv") and len(argv) > 1:
-            return Decision("approval", t(lang, "env_leak"), human, argv)
         return Decision("allow", t(lang, "allowlist_readonly"), human, argv)
     if approved:
         return Decision("allow", t(lang, "approved_once"), human, argv)

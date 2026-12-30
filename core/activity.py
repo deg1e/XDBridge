@@ -5,7 +5,7 @@ Persisted under the activity key in state.json; on read, if an approval is
 pending and nothing is running, it is presented as waiting_approval.
 """
 import time
-from .config import load_state, save_state
+from .config import load_state, update_state
 from . import pending
 
 def _now() -> str:
@@ -17,7 +17,7 @@ def _base() -> dict:
 
 def _save(act: dict) -> dict:
     act["updated_at"] = _now()
-    state = load_state(); state["activity"] = act; save_state(state)
+    update_state(lambda s: s.__setitem__("activity", act))
     return act
 
 def get_activity() -> dict:

@@ -59,9 +59,13 @@ class NewFeaturesTest(unittest.TestCase):
         self.assertFalse((self.ws / "pending-b.txt").exists())
         self.assertNotIn(r1["pending_id"], [x["id"] for x in pending.list_pending()])
     def test_unlock_tiers(self):
+        from unittest import mock
         from core.cli import main
-        self.assertEqual(main(["unlock", "--minutes", "10", "--local-auth"]), 2)
-        self.assertEqual(main(["unlock", "--minutes", "15", "--local-auth"]), 0)
+        self.assertEqual(main(["unlock", "--minutes", "10"]), 2)  # tier rejected
+        with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
+            self.assertEqual(main(["unlock", "--minutes", "15", "--local-auth"]), 2)  # flag proves nothing
+        with mock.patch.object(executor, "sudo_credential_cached", return_value=True):
+            self.assertEqual(main(["unlock", "--minutes", "15"]), 0)
         main(["lock"])
     def test_log_permissions_and_encryption(self):
         import stat
@@ -203,7 +207,7 @@ class PasswordHardRuleTest(unittest.TestCase):
             self.assertEqual(d.action, "block", cmd)
             self.assertIn("明文密码", d.reason)
             self.assertNotIn("fakepass123", d.human)
-            r = executor.run(cmd, self.cfg, approved=True)
+            r = executor.run(cmd, self.cfg)  # blocked outright, never reaches pending
             self.assertFalse(r["ok"]); self.assertNotIn("fakepass123", r["command"])
         entries = logger.read_all()
         self.assertTrue(any(e.get("decision") == "block" for e in entries))
@@ -424,18 +428,19 @@ class GptReviewFixTest(unittest.TestCase):
         from core.config import load_state, save_state
         s = load_state(); s["unlock_until"] = _t.time() + 900; save_state(s)
         with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
-            r = executor.run("sudo apt update", self.cfg, approved=True)
+            r0 = executor.run("sudo apt update", self.cfg)
+            r = executor.approve_pending(r0["pending_id"], self.cfg)
         self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "sudo_credential_missing")
         self.assertIn("sudo -v", r["stderr"])
         executor.lock(); self.assertFalse(executor.unlock_active())
     def test_xb02_auto_backup_before_overwrite_and_delete(self):
         f = self.ws / "victim.txt"; f.write_text("important")
-        r = executor.run("rm victim.txt", self.cfg, approved=True)
+        r = executor.approve_pending(executor.run("rm victim.txt", self.cfg)["pending_id"], self.cfg)
         self.assertTrue(r["ok"]); self.assertFalse(f.exists()); self.assertEqual(len(r["backups"]), 1)
         backup.restore(r["backups"][0]["backup"], workspace=self.ws)
         self.assertEqual(f.read_text(), "important")
         g = self.ws / "src.txt"; g.write_text("new")
-        r2 = executor.run("cp src.txt victim.txt", self.cfg, approved=True)
+        r2 = executor.approve_pending(executor.run("cp src.txt victim.txt", self.cfg)["pending_id"], self.cfg)
         self.assertEqual(len(r2["backups"]), 1)  # dest backed up before overwrite
     def test_xb08_restore_traversal_and_symlink_refused(self):
         import json as _json
@@ -480,7 +485,7 @@ class AuditFixTest(unittest.TestCase):
         self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
         self.cfg = Config(workspace=str(self.ws), language="zh"); save(self.cfg)
     def test_approved_unknown_command_fails_gracefully(self):
-        r = executor.run("xdbridge-no-such-cmd-xyz --help", self.cfg, approved=True)
+        r = executor.approve_pending(executor.run("xdbridge-no-such-cmd-xyz --help", self.cfg)["pending_id"], self.cfg)
         self.assertFalse(r["ok"]); self.assertEqual(r.get("error_code"), "exec_failed")
     def test_logger_concurrent_append_chain_intact(self):
         import threading
@@ -488,3 +493,79 @@ class AuditFixTest(unittest.TestCase):
         ts = [threading.Thread(target=add, args=(i,)) for i in range(20)]
         [t.start() for t in ts]; [t.join() for t in ts]
         ok, msg = logger.verify(); self.assertTrue(ok, msg)
+
+class Round2FixTest(unittest.TestCase):
+    """Second code-review round: batches 2-6 regression tests."""
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+        from core import pending
+        for x in pending.list_all(): pending.remove(x["id"])
+    def test_env_printenv_not_allowlisted(self):
+        for cmd in ("env", "printenv", "env HOME"):
+            self.assertNotIn(cmd.split()[0], safety.ALLOWLIST)
+            self.assertEqual(safety.check(cmd, self.cfg).action, "approval", cmd)
+    def test_unlock_requires_real_sudo_credential(self):
+        from unittest import mock
+        with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
+            r = executor.unlock(15, self.cfg)
+            self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "sudo_credential_missing")
+            self.assertFalse(executor.unlock_active())
+        with mock.patch.object(executor, "sudo_credential_cached", return_value=True):
+            self.assertTrue(executor.unlock(15, self.cfg)["ok"])
+            self.assertTrue(executor.unlock_active())
+        executor.lock()
+    def test_approval_cannot_be_forged_or_reused(self):
+        # No pending id -> dangerous command only queues, never runs.
+        r = executor.run("touch forged.txt", self.cfg)
+        self.assertEqual(r["decision"], "approval"); self.assertFalse((self.ws / "forged.txt").exists())
+        # A pending id bound to another command does not authorize this one.
+        r2 = executor.run("touch other.txt", self.cfg, _approved_pending_id=r["pending_id"])
+        self.assertEqual(r2["decision"], "approval"); self.assertFalse((self.ws / "other.txt").exists())
+        # CLI has no --approve flag anymore.
+        from core.cli import main
+        with self.assertRaises(SystemExit):
+            main(["run", "touch x.txt", "--approve"])
+    def test_corrupt_files_quarantined_not_silent(self):
+        from core import pending
+        from core.config import pending_path, state_path, config_path, load_state, load, CorruptFileError
+        pending_path().write_text("{broken")
+        with self.assertRaises(CorruptFileError): pending.list_pending()
+        self.assertTrue(list(Path(_tmp).glob("pending.json.corrupt-*")))
+        self.assertEqual(pending.list_pending(), [])  # after explicit error + quarantine
+        state_path().write_text("not json")
+        with self.assertRaises(CorruptFileError): load_state()
+        config_path().write_text("[1,2]")
+        with self.assertRaises(CorruptFileError): load()
+        save(self.cfg)  # restore valid config for other tests
+    def test_backup_failure_blocks_edit_and_meta_task_id(self):
+        from unittest import mock
+        f = self.ws / "guarded.txt"; f.write_text("keep me")
+        with mock.patch.object(backup, "backup_before", side_effect=OSError("disk full")):
+            r0 = executor.run("rm guarded.txt", self.cfg)
+            r = executor.approve_pending(r0["pending_id"], self.cfg)
+        self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "backup_failed")
+        self.assertTrue(f.exists())  # edit blocked
+        meta = backup.backup_before(f, task_id="task-123")
+        self.assertEqual(meta["task_id"], "task-123"); self.assertEqual(meta["result"], "ok")
+    def test_serial_execution_busy(self):
+        import threading, time as _t
+        cfg = Config(workspace=str(self.ws), language="zh", timeout_seconds=10); save(cfg)
+        # allowlisted sleep is not allowlisted; use approved pending sleep via python? use core lock directly
+        results = {}
+        def first():
+            with executor._exec_lock() as got:
+                results["first"] = got; _t.sleep(0.6)
+        th = threading.Thread(target=first); th.start(); _t.sleep(0.15)
+        r = executor.run("echo ok", cfg)
+        self.assertFalse(r["ok"]); self.assertEqual(r["error_code"], "busy")
+        th.join()
+        self.assertTrue(executor.run("echo ok", cfg)["ok"])
+    def test_keep_awake_unsupported_explicit(self):
+        from unittest import mock
+        from core import keepawake
+        with mock.patch.object(keepawake.sys, "platform", "win32"):
+            r = keepawake.set_keep_awake(True, self.cfg)
+        self.assertFalse(r["ok"]); self.assertFalse(r["supported"])
+        self.assertEqual(r["error_code"], "keep_awake_unsupported")
+        self.assertTrue(keepawake.set_keep_awake(False, self.cfg)["ok"])

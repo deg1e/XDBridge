@@ -9,7 +9,7 @@ publish via write-temp + fsync + os.replace, so concurrent writers cannot
 tear or drop entries."""
 import fcntl, json, os, time, uuid
 from contextlib import contextmanager
-from .config import pending_path, home
+from .config import pending_path, home, quarantine, CorruptFileError
 
 STATES = ("pending", "approved", "running", "succeeded", "failed", "rejected")
 TRANSITIONS = {
@@ -34,9 +34,11 @@ def _load() -> list[dict]:
     if not p.exists(): return []
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (json.JSONDecodeError, OSError):
-        return []
+        if not isinstance(data, list): raise ValueError("pending queue is not a list")
+        return data
+    except (json.JSONDecodeError, ValueError, OSError) as e:
+        q = quarantine(p)
+        raise CorruptFileError(f"pending queue corrupt, quarantined to {q}: {e}") from e
 
 def _save(items: list[dict]) -> None:
     home().mkdir(parents=True, exist_ok=True)

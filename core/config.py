@@ -1,4 +1,5 @@
-import json, os, socket
+import fcntl, json, os, socket, time
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -52,10 +53,25 @@ def effective_language(cfg: "Config") -> str:
     from .i18n import normalize
     return cfg.language if cfg.language in ("zh", "en") else normalize(None)
 
+class CorruptFileError(RuntimeError):
+    """A state/config/queue file is corrupt. It is quarantined, never silently reset."""
+
+def quarantine(p: Path) -> Path:
+    dest = p.with_name(p.name + ".corrupt-" + time.strftime("%Y%m%d%H%M%S"))
+    n = 1
+    while dest.exists(): n += 1; dest = p.with_name(p.name + f".corrupt-{time.strftime('%Y%m%d%H%M%S')}-{n}")
+    os.replace(p, dest)
+    return dest
+
 def load() -> Config:
     p = config_path()
     if p.exists():
-        data = json.loads(p.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict): raise ValueError("config is not an object")
+        except (json.JSONDecodeError, ValueError, OSError) as e:
+            q = quarantine(p)
+            raise CorruptFileError(f"config file corrupt, quarantined to {q}: {e}") from e
         return Config(**{k: v for k, v in data.items() if k in Config.__dataclass_fields__})
     return Config()
 
@@ -103,12 +119,35 @@ def set_read_only(cfg: "Config", enabled: bool) -> dict:
     save(cfg)
     return {"old": old, "new": cfg.read_only}
 
+@contextmanager
+def _state_locked():
+    home().mkdir(parents=True, exist_ok=True)
+    lock_file = open(str(state_path()) + ".lock", "a+")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(lock_file, fcntl.LOCK_UN); lock_file.close()
+
 def load_state() -> dict:
     p = state_path()
     if not p.exists(): return {}
-    try: return json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError): return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict): raise ValueError("state is not an object")
+        return data
+    except (json.JSONDecodeError, ValueError, OSError) as e:
+        q = quarantine(p)
+        raise CorruptFileError(f"state file corrupt, quarantined to {q}: {e}") from e
 
 def save_state(state: dict) -> None:
     home().mkdir(parents=True, exist_ok=True)
     _atomic_write(state_path(), json.dumps(state, ensure_ascii=False, indent=2))
+
+def update_state(mutator) -> dict:
+    """Locked read-modify-write of state.json; mutator(state) edits in place."""
+    with _state_locked():
+        state = load_state()
+        mutator(state)
+        save_state(state)
+        return state

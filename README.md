@@ -3,7 +3,7 @@
 > **给 Muse 用的开源桥：让云端 Muse 安全操作你自己的 Linux 电脑 / 虚拟机，但钥匙在你手里。**
 > **An open-source bridge for Muse: let your cloud Muse safely operate your own Linux computer / virtual machine — while you keep the keys.**
 
-**XDBridge**是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, 云端 Muse 操作虚拟机, 远程操作自己的电脑, AI 智能体进本地 Linux
@@ -74,8 +74,8 @@ Many users want to hand over their sudo password once and be done with it. **Don
 
 ## 实时同步 / Real-time panel sync
 
-面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。面板侧的只读开关、临时解锁、一键叫停、保持唤醒、审批决定都由 Muse 读取后执行并回写实际状态；连接期间每约 30 秒心跳一次，超过 90 秒无心跳面板自动判离线（如虚拟机关机），恢复心跳自动变回在线。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
-The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. Panel decisions (read-only toggle, temporary unlock, emergency stop, keep-awake, approvals) are read by Muse, executed, and written back with the actual state; while connected Muse heartbeats about every 30 seconds, and the panel auto-marks the device offline after 90 seconds without heartbeat (e.g. VM powered off), returning to online when heartbeat resumes. This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
+面板要实时反映 Linux 上正在发生的事：Muse 每执行一条命令，先在面板显示「正在做什么」，执行完记日志，危险命令进待审批时同步等待状态，连接健康和设备信息变化也立即同步，不许干完才补记。面板侧的只读开关、临时解锁、一键叫停、保持唤醒、审批决定都由 Muse 读取后执行并回写实际状态；**重要限制：目前 Muse 平台无法做到核心直达空间面板，面板状态全部由 Muse 同步，心跳也由 Muse 发，核心和虚拟机都不能自己更新面板。虚拟机开机后面板不会自动刷新、不会自动变在线，必须等 Muse 下一次同步（执行命令或心跳）后才更新；Muse 没在干活时面板可能一直显示离线，这不代表机器没开机。** 连接期间 Muse 每约 30 秒心跳一次，超过 90 秒无 Muse 同步面板判离线（如虚拟机关机或 Muse 未同步）。这条同步纪律写死在 skill 里；本地核心提供 `xdbridge sync` 一次导出完整快照（设备 / 活动 / 健康 / 待审批 / 最近日志，人话中英双语），供 Muse 批量推送到面板。
+The panel must mirror the Linux machine in real time: before each command Muse shows "what I'm doing now", logs it when done, syncs the waiting state when a risky command hits the approval queue, and pushes connection-health and device-info changes immediately — never back-filling after the fact. Panel decisions (read-only toggle, temporary unlock, emergency stop, keep-awake, approvals) are read by Muse, executed, and written back with the actual state; **Important limitation: the Muse platform currently cannot let the core reach the Space panel directly. All panel state is synced by Muse, and the heartbeat is sent by Muse; neither the core nor the VM can update the panel by itself. After the VM boots, the panel does NOT refresh or return to online automatically — it updates only after Muse's next sync (a command or heartbeat). While Muse is idle the panel may keep showing offline even though the machine is on.** While connected Muse heartbeats about every 30 seconds, and the panel marks the device offline after 90 seconds without Muse sync (VM off, or Muse simply not syncing). This discipline is hard-written into the skill; the local core provides `xdbridge sync`, a one-shot snapshot (device / activity / health / pending / recent logs, bilingual plain language) for Muse to push to the panel.
 
 ## 已知限制 / Known limitations
 
@@ -83,8 +83,8 @@ The panel must mirror the Linux machine in real time: before each command Muse s
   **Approval trust**: a Space panel button cannot mint a core-verifiable authorization. Dangerous commands need the local one-time approval code (hash-stored, command-bound, 30-min expiry): approve locally with `xdbridge approve <id>`, or read `xdbridge approval-code <id>` and give the code to Muse. Without it, Muse cannot self-approve.
 - **备份范围**：只覆盖可识别的写/删/移命令对工作目录已有文件/目录，以及专用 `edit-file` 接口。Python/bash 等任意程序、shell 重定向改文件**不**自动备份，不要误以为有保护。
   **Backup scope**: recognized write/delete/move shapes on existing workspace files/dirs, plus the dedicated `edit-file` interface. Arbitrary programs and shell redirection are **not** auto-backed-up. New backup metadata is HMAC-bound to the backup content and original path; legacy unsigned backups are refused as unverifiable.
-- **事件同步**：核心产生真实任务事件（开始/输出/等待/完成/失败/停止），但核心不能直推面板，仍靠 Muse 同步；不伪造进度百分比。
-  **Events**: the core emits real task events, but cannot push to the Space; Muse syncs them. No fabricated progress. Event fields are credential-redacted and length-capped before storage; `events.jsonl` rotates at 1 MiB and retains 3 archives by default. Redaction is pattern-based, not a guarantee that every secret format is recognized.
+- **面板同步（平台限制）**：目前 Muse 平台无法做到核心直达空间面板。核心不能直推面板，面板状态与心跳全部由 Muse 同步；虚拟机开机后面板不会自动刷新在线，需 Muse 同步后才更新；90 秒无 Muse 同步判离线。核心产生真实任务事件（开始/输出/等待/完成/失败/停止），同样靠 Muse 同步；不伪造进度百分比。
+  **Panel sync (platform limitation)**: the Muse platform currently cannot let the core reach the Space panel directly. The core cannot push to the panel; all panel state and heartbeat are synced by Muse. After the VM boots the panel does not refresh to online automatically — it updates only after Muse syncs; 90 seconds without Muse sync means offline. The core emits real task events, likewise synced by Muse. No fabricated progress. Event fields are credential-redacted and length-capped before storage; `events.jsonl` rotates at 1 MiB and retains 3 archives by default. Redaction is pattern-based, not a guarantee that every secret format is recognized.
 - MCP 仍是 stdio 骨架，勿暴露公网。/ MCP is still a stdio skeleton; do not expose it publicly.
 
 ## 反馈 / Feedback

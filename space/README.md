@@ -26,9 +26,13 @@ for something the core has not confirmed.
 `updatedeviceinfo`, `heartbeat`, and status write-backs
 `updatereadonlystatus`, `updateunlockstatus`, `updatestopstatus`,
 `updatekeepawakestatus`. Any sync action refreshes last-sync time.
-Heartbeat about every 30s while connected; after 90s without sync the panel
-marks the device offline/unknown and activity "waiting for the machine";
-sync resuming returns it to online automatically.
+Platform limitation: the core cannot reach the Space panel directly;
+panel state and heartbeat are Muse-driven only. Booting the VM does
+NOT refresh the panel to online automatically — it updates only after
+Muse's next sync. Muse heartbeats about every 30s while working;
+after 90s without Muse sync the panel marks the device
+offline/unknown and activity "waiting for the machine" (this can also
+mean Muse is idle, not that the machine is off).
 
 ## Console request protocol (panel → Muse → core)
 
@@ -101,8 +105,10 @@ Rules:
 
 ## Limits (do not fake these)
 
-- The core cannot push to the Space; sync is Muse-driven (see skill
-  discipline). No real-time stdout streaming yet: long commands return
+- The core cannot push to the Space (Muse platform limitation); panel
+  state and heartbeat are Muse-driven, and VM boot does not auto-refresh
+  the panel online (see skill discipline). Panel copy must not claim
+  auto-connection on boot. No real-time stdout streaming yet: long commands return
   output on completion and are killed at the core timeout.
 - Keep-awake inside a Linux VM cannot change a Windows host's power plan;
   the core reports unsupported instead of pretending.

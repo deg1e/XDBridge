@@ -99,9 +99,13 @@ terminal: a stopped task must not later be overwritten by failed/completed.
 ## Explicit limits
 
 - Panel approval ≠ core-verifiable authorization (see trust model above).
-- No core→Space push; sync and heartbeat (~30s, offline after 90s) are
-  Muse-driven, so heartbeat reflects Muse activity, while core health
-  comes from `health`/`sync` snapshots.
+- No core→Space push (Muse platform limitation): the core cannot reach
+  the Space panel directly. Panel state and heartbeat are Muse-driven
+  only (~30s heartbeat while Muse works; offline after 90s without Muse
+  sync). Booting the VM does NOT refresh the panel to online automatically;
+  it updates only after Muse's next sync. Panel copy must say this and
+  must not claim auto-connection on boot. Heartbeat reflects Muse
+  activity, while core health comes from `health`/`sync` snapshots.
 - Backup coverage: recognized write/delete/move shapes on existing
   workspace files/dirs + `edit_file`. Arbitrary programs (python/bash/…)
   and shell redirection are **not** auto-backed-up.

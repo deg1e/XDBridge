@@ -10,7 +10,7 @@
 > However you want to play with Linux, one sentence — Muse gets it done.
 > 你想怎么玩 Linux，一句话，Muse 都能帮你搞定！
 
-**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge**是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, AI Linux assistant, desktop customization, rice, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, AI Linux 助手, 桌面装修, 云端 Muse 操作虚拟机

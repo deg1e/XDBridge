@@ -29,10 +29,15 @@ for something the core has not confirmed.
 Platform limitation: the core cannot reach the Space panel directly;
 panel state and heartbeat are Muse-driven only. Booting the VM does
 NOT refresh the panel to online automatically — it updates only after
-Muse's next sync. Muse heartbeats about every 30s while working;
-after 90s without Muse sync the panel marks the device
-offline/unknown and activity "waiting for the machine" (this can also
-mean Muse is idle, not that the machine is off).
+Muse's next sync. Muse should schedule a sync about every 10 minutes
+(connect to the core, run `xdbridge sync`, push the snapshot to the
+panel); real-time sync while working takes priority. After more than
+15 minutes without Muse sync, the panel shows "sync stale / status
+unknown" — stale data only, not proof the device is offline or off.
+核心无法直达空间面板，面板状态与心跳只能由 Muse 同步；虚拟机开机
+后面板不会自动刷新在线。推荐 Muse 约每 10 分钟定时连接核心运行
+`xdbridge sync` 并同步面板，干活时实时同步优先；超过 15 分钟无同步
+只显示「同步过期 / 状态未知」，不等于离线或关机。
 
 ## Console request protocol (panel → Muse → core)
 

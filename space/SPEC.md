@@ -96,16 +96,42 @@ terminal: a stopped task must not later be overwritten by failed/completed.
    pending/log/events are authoritative. Orphaned tasks after a core crash
    are reconciled in `sync` → `orphaned_tasks`.
 
+## Panel sync cadence / 面板同步节奏
+
+The core cannot reach the Space panel directly (Muse platform
+limitation), so Muse is the only sync path. Muse should set up a
+scheduled sync about every 10 minutes: connect to the core, run
+`xdbridge sync`, and push the snapshot through the panel actions.
+Real-time sync while working takes priority over the schedule: command
+start/finish, waiting-for-approval, and state changes are synced
+immediately, not deferred to the next scheduled run. The panel shows
+the last-sync time; after more than 15 minutes without Muse sync it
+must show **"sync stale / status unknown"**. Stale sync means only that
+panel data is old — it must not be presented as the device being
+offline or powered off.
+
+核心无法直达空间面板（Muse 平台限制），Muse 是唯一的同步通道。
+Muse 应设置定时同步：约每 10 分钟连接核心、运行 `xdbridge sync`，
+再把快照同步到面板。干活时的实时同步优先于定时同步：命令开始、
+结束、等待审批和状态变化必须立即同步，不能等下一个定时周期。
+面板必须显示最后同步时间；超过 15 分钟没有 Muse 同步时显示
+**「同步过期 / 状态未知」**。同步过期只表示面板数据太旧，不能写成
+设备离线或已经关机。
+
 ## Explicit limits
 
 - Panel approval ≠ core-verifiable authorization (see trust model above).
 - No core→Space push (Muse platform limitation): the core cannot reach
   the Space panel directly. Panel state and heartbeat are Muse-driven
-  only (~30s heartbeat while Muse works; offline after 90s without Muse
-  sync). Booting the VM does NOT refresh the panel to online automatically;
-  it updates only after Muse's next sync. Panel copy must say this and
-  must not claim auto-connection on boot. Heartbeat reflects Muse
-  activity, while core health comes from `health`/`sync` snapshots.
+  only. Recommended cadence is a Muse scheduled sync about every
+  10 minutes (`xdbridge sync` → panel actions), with real-time sync
+  during work taking priority. After more than 15 minutes without Muse
+  sync, show "sync stale / status unknown" — never equate stale sync
+  with offline or powered off. Booting the VM does NOT refresh the panel
+  to online automatically; it updates only after Muse's next sync.
+  Panel copy must say this and must not claim auto-connection on boot.
+  Heartbeat reflects Muse activity, while core health comes from
+  `health`/`sync` snapshots.
 - Backup coverage: recognized write/delete/move shapes on existing
   workspace files/dirs + `edit_file`. Arbitrary programs (python/bash/…)
   and shell redirection are **not** auto-backed-up.

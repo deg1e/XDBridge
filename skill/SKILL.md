@@ -18,9 +18,11 @@ Community open source, unofficial. XDBridge lets Muse safely operate the user's 
 When the user says "install XDBridge", "connect to my Kali/computer", or "work on my machine".
 
 ## Installation guidance
-1. Have the user run `./install.sh` from the repository on the target machine (install only on the machine to be operated). Never `curl | sh`.
-2. Remind the user to do three steps themselves: enter the sudo password once, approve the Tailscale login, and confirm pairing on the Muse side. Never ask for or store the user's password.
-3. After the user reports the pairing code, complete the pairing confirmation. Pairing codes are valid for 10 minutes and single-use.
+1. Have the user run `bash install.sh` from the repository on the target machine (install only on the machine to be operated). Never `curl | sh` for XDBridge itself. The installer is staged and idempotent: git/curl/SSH/Tailscale/Python deps are detected separately and only missing pieces are installed; if it fails or is interrupted, fix the named cause and re-run — finished stages are skipped, never restart from scratch.
+2. **Tailscale is its own guided stage, not just a dependency.** Many users do not know what it is: explain first (a private encrypted network between their machine and you, no public ports), let install.sh install it (Ubuntu/Debian via the official apt repo; dnf/pacman paths are implemented but unverified — say so), then guide the login: user runs `sudo tailscale up` and approves the device in their browser. Never ask for their Tailscale (or any) password. Confirm success before moving on: `tailscale ip -4` returns an address and `xdbridge doctor` shows tailscale_login ok and ssh_over_tailscale ok.
+3. Remind the user to do three steps themselves: enter the sudo password once, approve the Tailscale login, and confirm pairing on the Muse side. Never ask for or store the user's password.
+4. The SSH key you receive MUST be added with the forced-command restriction install.sh prints (`restrict,command="~/.local/bin/xdbridge-gateway" <your public key>`), so your key can only reach the core gateway — no direct shell. If `xdbridge doctor` warns about an unrestricted xdbridge key line, tell the user to replace it. Never ask the user to add an unrestricted key for convenience.
+5. After install, run `xdbridge doctor` and report every warn/error/not_configured item with its next_step; do not claim setup complete while errors remain. After the user reports the pairing code, complete the pairing confirmation. Pairing codes are valid for 10 minutes and single-use.
 
 ## Mandatory Space control-panel creation and self-check
 Installing and pairing the local core is **not** the end of setup. Immediately after installation and pairing succeed, you must create (or verify/repair the existing) control panel in **the user's own Muse Space**; XDBridge Core ships no web frontend and must not be replaced with a local web page.

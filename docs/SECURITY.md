@@ -53,3 +53,7 @@ storage. `events.jsonl` rotates at 1 MiB and retains 3 archives by default
 (`XDBRIDGE_EVENTS_MAX_BYTES` / `XDBRIDGE_EVENTS_MAX_ARCHIVES` override).
 Pattern redaction cannot recognize every possible secret format, so commands
 should still avoid printing credentials.
+
+
+## SSH forced-command gateway (v0.2.0)
+install.sh guides adding Muse's key as `restrict,command="~/.local/bin/xdbridge-gateway"`. OpenSSH then runs only the gateway, which shlex-parses SSH_ORIGINAL_COMMAND (no shell), allowlists core subcommands, refuses chaining/scp/sftp/self-approval/approval-code readout, and `restrict` disables forwarding/pty. Bypass attempts are unit-tested; end-to-end sshd verification in a stranger environment is still pending and must not be claimed as done. Old unrestricted key lines still bypass everything — `xdbridge doctor` warns about them. Same-OS-user compromise remains out of scope.

@@ -825,5 +825,37 @@ class ReadOnlySettingsBoundaryTest(unittest.TestCase):
         self.assertEqual(safety.check("gsettings set a b c", self.cfg, approved=True).action, "allow")
 
 
+class GatewayDoctorTest(unittest.TestCase):
+    def test_gateway_allows_core_commands(self):
+        from core.gateway import parse_original
+        self.assertEqual(parse_original("~/.local/bin/xdbridge run \"echo hi\""), ["run", "echo hi"])
+        self.assertEqual(parse_original("xdbridge status"), ["status"])
+        self.assertEqual(parse_original("xdbridge approve abc --token xyz"), ["approve", "abc", "--token", "xyz"])
+        self.assertEqual(parse_original("xdbridge stop"), ["stop"])
+    def test_gateway_blocks_bypass_attempts(self):
+        from core.gateway import parse_original
+        for bad in ["", "bash", "sh -c id", "id", "scp -t /tmp", "sftp",
+                    "xdbridge run \"echo hi\"; rm -rf ~",
+                    "xdbridge status && cat /etc/passwd",
+                    "xdbridge status | tee /tmp/x",
+                    "xdbridge approval-code abc",
+                    "xdbridge approve abc",
+                    "xdbridge init", "xdbridge pair-code",
+                    "env FOO=1 xdbridge status",
+                    "/tmp/xdbridge status; id",
+                    "xdbridge run $(id)"]:
+            self.assertIsNone(parse_original(bad), bad)
+    def test_doctor_statuses(self):
+        from core import doctor
+        with tempfile.TemporaryDirectory() as td:
+            with __import__('unittest.mock',fromlist=['mock']).patch.dict(os.environ, {"XDBRIDGE_HOME": td}):
+                result = doctor.diagnose()
+                statuses = {c["check"]: c["status"] for c in result["checks"]}
+                self.assertIn(statuses["tailscale_login"], ("ok", "warn", "not_configured"))
+                self.assertIn("summary", result)
+                for c in result["checks"]:
+                    self.assertIn(c["status"], ("ok", "warn", "error", "not_configured"))
+
 if __name__ == "__main__":
     unittest.main()
+

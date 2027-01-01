@@ -1,14 +1,14 @@
 import argparse, json, sys, time
 from .config import load, save, home, system_info, log_dir, effective_language, set_workspace, set_read_only, CorruptFileError
 from .i18n import detect_language, t
-from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake, events
+from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake, events, doctor
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xdbridge", description="XDBridge local core (community open source, unofficial)")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init"); i.add_argument("--assistant-name", default=None, help="your Muse's name, e.g. Muse")
     i.add_argument("--language", choices=["zh", "en"], default=None, help="UI language zh/en; auto-detected from LANG/LC_ALL if omitted")
-    sub.add_parser("status"); sub.add_parser("stop"); sub.add_parser("lock"); sub.add_parser("activity")
+    sub.add_parser("status"); sub.add_parser("doctor", help="full install/health diagnosis: ok/warn/error/not_configured per item"); sub.add_parser("stop"); sub.add_parser("lock"); sub.add_parser("activity")
     sub.add_parser("pair-code"); sub.add_parser("backups"); sub.add_parser("pending")
     ac = sub.add_parser("approval-code", help="show the one-time approval code (local terminal only)"); ac.add_argument("id")
     ev = sub.add_parser("events", help="recent core task events"); ev.add_argument("-n", "--limit", type=int, default=50)
@@ -60,6 +60,10 @@ def _dispatch(a) -> int:
                           "activity": activity.get_activity(), "health": health.health_summary(cfg),
                           "pending_count": len(pending.list_pending()),
                           **logger.stats()}, ensure_ascii=False))
+    elif a.cmd == "doctor":
+        result = doctor.diagnose(cfg)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 2
     elif a.cmd == "activity":
         lang = effective_language(cfg); act = activity.get_activity()
         act["label"] = t(lang, {"idle": "activity_idle", "running": "activity_running",

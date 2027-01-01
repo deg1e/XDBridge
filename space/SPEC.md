@@ -136,3 +136,7 @@ Muse 应设置定时同步：约每 10 分钟连接核心、运行 `xdbridge syn
   workspace files/dirs + `edit_file`. Arbitrary programs (python/bash/…)
   and shell redirection are **not** auto-backed-up.
 - Keep-awake inside a Linux VM cannot change a Windows host power plan.
+
+
+## Doctor / restricted key (v0.2.0)
+Panel health should mirror `xdbridge doctor` statuses honestly: ok / warn / error / not_configured. Not-logged-in Tailscale is not_configured (not offline/failure); unencrypted logs are warn. Muse's SSH key must be the forced-command restricted line from install.sh; an unrestricted key warning from doctor must be surfaced to the user, not hidden.

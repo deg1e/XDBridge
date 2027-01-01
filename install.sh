@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# XDBridge one-click install (early prototype, auditable). Community open source, unofficial, MIT.
-# Usage: git clone <repo> && cd XDBridge && bash install.sh  (bash, not ./, so a lost exec bit never blocks install)
-# No curl | sh: download the repository first, read the script, then run it.
+# XDBridge one-click install (auditable). Community open source, unofficial, MIT.
+# Usage: git clone <repo> && cd XDBridge && bash install.sh
+#   (bash, not ./, so a lost exec bit never blocks install; no curl | sh for XDBridge itself)
+#
+# Staged and idempotent: git / curl / SSH / Tailscale / Python deps are each
+# detected separately and only the missing pieces are installed — an already
+# working environment is never reworked. Safe to re-run after any failure or
+# interruption; completed stages are skipped.
+#
 # Three steps you must do yourself (cannot be automated, for safety):
 #   1) Enter your sudo password once (the script never stores it)
-#   2) Approve the Tailscale login once (adds this device to your own private network)
+#   2) Approve the Tailscale login once (adds this device to YOUR private network;
+#      XDBridge never asks for your Tailscale password)
 #   3) Confirm pairing on the Muse side once (confirm it is your own device)
 set -euo pipefail
 DRY_RUN=0
@@ -16,55 +23,110 @@ for arg in "$@"; do
   esac
 done
 run() { if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] $*"; else "$@"; fi; }
-fail() { echo "❌ Stuck at: $1"; echo "   Possible cause: $2"; echo "   Next step: $3"; exit 1; }
+fail() { echo "❌ Stuck at: $1"; echo "   Possible cause: $2"; echo "   Next step: $3"; echo "   (Safe to re-run bash install.sh after fixing: finished stages are skipped.)"; exit 1; }
 info() { echo "▶ $1"; }
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="${XDBRIDGE_INSTALL_DIR:-$HOME/.local/share/xdbridge}"
-
-info "Preflight system check"
-command -v python3 >/dev/null || fail "python3 not found" "Python 3 is not installed" "install python3 with your package manager, then re-run this script (safe to re-run)"
-if command -v apt-get >/dev/null; then PKG="apt-get"; elif command -v dnf >/dev/null; then PKG="dnf"; elif command -v pacman >/dev/null; then PKG="pacman"; else fail "unrecognized package manager" "not a Debian/Fedora/Arch family system" "install openssh-server and tailscale manually, then re-run"; fi
-echo "   Package manager: $PKG"
-
-info "Installing base dependencies curl/git/ca-certificates (skipped if present)"
-MISSING=""
-for dep in curl git; do command -v "$dep" >/dev/null || MISSING="$MISSING $dep"; done
-if [ -n "$MISSING" ]; then
+DISTRO_ID=""; DISTRO_CODENAME=""
+if [ -r /etc/os-release ]; then
+  DISTRO_ID="$(. /etc/os-release; echo "${ID:-}")"
+  DISTRO_CODENAME="$(. /etc/os-release; echo "${VERSION_CODENAME:-}")"
+fi
+if command -v apt-get >/dev/null; then PKG="apt-get"; elif command -v dnf >/dev/null; then PKG="dnf"; elif command -v pacman >/dev/null; then PKG="pacman"; else PKG=""; fi
+pkg_install() { # pkg_install <apt pkgs> <dnf pkgs> <pacman pkgs>
   case "$PKG" in
-    apt-get) run sudo apt-get update && run sudo apt-get install -y curl git ca-certificates ;;
-    dnf) run sudo dnf install -y curl git ca-certificates ;;
-    pacman) run sudo pacman -Sy --noconfirm curl git ca-certificates ;;
-  esac || fail "base dependency installation failed" "network or package-source problem" "check your network, then re-run bash install.sh"
-else echo "   Already present, skipping"; fi
+    apt-get) run sudo apt-get update && run sudo apt-get install -y $1 ;;
+    dnf) run sudo dnf install -y $2 ;;
+    pacman) run sudo pacman -Sy --noconfirm $3 ;;
+    *) return 1 ;;
+  esac
+}
 
-info "Installing OpenSSH server (skipped if present)"
-if ! command -v sshd >/dev/null && [ ! -x /usr/sbin/sshd ]; then
+info "Stage 1/6: environment check (distro=${DISTRO_ID:-unknown} codename=${DISTRO_CODENAME:-unknown} pkg=${PKG:-none})"
+[ -n "$PKG" ] || fail "unrecognized package manager" "not a Debian/Fedora/Arch family system" "install git, curl, openssh-server, python3 and tailscale manually, then re-run"
+
+info "Stage 2/6: base dependencies — each detected separately, only missing ones installed"
+# python3 is required; git/curl are needed during install (optional afterwards)
+if ! command -v python3 >/dev/null; then
+  pkg_install "python3" "python3" "python" || fail "python3 installation failed" "network or package-source problem" "check network, then re-run"
+else echo "   python3 present, skipping"; fi
+python3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" \
+  || fail "Python too old" "XDBridge needs Python >= 3.10" "install a newer python3, then re-run"
+for dep in git curl; do
+  if command -v "$dep" >/dev/null; then echo "   $dep present, skipping";
+  else pkg_install "$dep ca-certificates" "$dep ca-certificates" "$dep ca-certificates" \
+    || fail "$dep installation failed" "network or package-source problem" "check network, then re-run"; fi
+done
+if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then echo "   sshd present, skipping";
+else pkg_install "openssh-server" "openssh-server" "openssh" \
+  || fail "OpenSSH installation failed" "network or package-source problem" "check network, then re-run"; fi
+# cryptography is optional-but-recommended: without it logs are plaintext (honestly reported)
+if python3 -c "import cryptography" >/dev/null 2>&1; then echo "   python3-cryptography present, skipping";
+else pkg_install "python3-cryptography" "python3-cryptography" "python-cryptography" \
+  || echo "   ⚠️ Encryption component failed: logs fall back to plaintext with strict permissions; status/doctor honestly report log_encrypted=false"; fi
+
+info "Stage 3/6: Tailscale — your private network so Muse can reach this machine without exposing public ports"
+echo "   What it is: Tailscale puts this machine and your Muse on one private encrypted network."
+echo "   XDBridge never asks for your Tailscale password; you approve the login yourself in your browser."
+if command -v tailscale >/dev/null; then
+  echo "   Tailscale already installed, skipping install (existing setup untouched)"
+else
   case "$PKG" in
-    apt-get) run sudo apt-get update && run sudo apt-get install -y openssh-server ;;
-    dnf) run sudo dnf install -y openssh-server ;;
-    pacman) run sudo pacman -Sy --noconfirm openssh ;;
-  esac || fail "OpenSSH installation failed" "network or package-source problem" "check your network, then re-run this script"
-else echo "   Already present, skipping"; fi
+    apt-get)
+      # Official Tailscale apt repository (pkgs.tailscale.com), keyring-verified.
+      # Ubuntu/Debian path; other apt distros fall back to manual guidance.
+      case "$DISTRO_ID" in ubuntu|debian)
+        [ -n "$DISTRO_CODENAME" ] || fail "cannot detect distro codename" "/etc/os-release lacks VERSION_CODENAME" "install Tailscale manually from https://tailscale.com/download/linux , then re-run"
+        if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] add official Tailscale apt repo for $DISTRO_ID/$DISTRO_CODENAME and install tailscale";
+        else
+          run sudo mkdir -p /usr/share/keyrings
+          curl -fsSL "https://pkgs.tailscale.com/stable/$DISTRO_ID/$DISTRO_CODENAME.noarmor.gpg" \
+            | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null \
+            || fail "Tailscale repo key download failed" "network problem" "check network/proxy, then re-run; or install manually from https://tailscale.com/download/linux"
+          curl -fsSL "https://pkgs.tailscale.com/stable/$DISTRO_ID/$DISTRO_CODENAME.tailscale-keyring.list" \
+            | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null \
+            || fail "Tailscale repo list download failed" "network problem" "check network/proxy, then re-run"
+          run sudo apt-get update && run sudo apt-get install -y tailscale \
+            || fail "Tailscale installation failed" "package-source problem" "see https://tailscale.com/download/linux for manual install, then re-run"
+        fi ;;
+      *) fail "Tailscale auto-install not verified for distro '$DISTRO_ID'" "only Ubuntu/Debian apt path is verified" "install from https://tailscale.com/download/linux , then re-run bash install.sh" ;;
+      esac ;;
+    dnf)
+      # Fedora/RHEL-family official repo. NOT yet verified on a real Fedora machine.
+      echo "   ⚠️ dnf Tailscale path is implemented but not yet verified on real Fedora/Rocky."
+      if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] add official Tailscale dnf repo and install tailscale";
+      else
+        run sudo dnf config-manager --add-repo https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
+          && run sudo dnf install -y tailscale \
+          || fail "Tailscale installation failed" "package-source problem" "see https://tailscale.com/download/linux , then re-run"
+      fi ;;
+    pacman)
+      echo "   ⚠️ pacman Tailscale path is implemented but not yet verified on real Arch."
+      pkg_install "" "" "tailscale" || fail "Tailscale installation failed" "package-source problem" "see https://tailscale.com/download/linux , then re-run" ;;
+  esac
+fi
+# start tailscaled + ssh (skip if already enabled+running)
+for svc in ssh sshd tailscaled; do
+  if systemctl is-enabled "$svc" >/dev/null 2>&1 && systemctl is-active "$svc" >/dev/null 2>&1; then
+    echo "   $svc already enabled and running, skipping"
+  elif systemctl list-unit-files "$svc.service" >/dev/null 2>&1; then
+    run sudo systemctl enable --now "$svc" 2>/dev/null || echo "   ⚠️ Failed to enable $svc; check manually: systemctl status $svc"
+  fi
+done
+# login guidance: never collect credentials; user approves in browser
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] check tailscale status; if not logged in, guide: sudo tailscale up";
+elif tailscale status >/dev/null 2>&1 && tailscale ip -4 >/dev/null 2>&1; then
+  echo "   Tailscale connected, IP: $(tailscale ip -4 | head -1)"
+else
+  echo "   👉 Tailscale login needed (one approval click, your password stays yours):"
+  echo "      Run:  sudo tailscale up"
+  echo "      A login URL will print; open it and approve this device."
+  echo "      Then re-run bash install.sh to verify, or just continue: core install below does not depend on it."
+fi
 
-info "Installing log-encryption component python3-cryptography (skipped if present)"
-if ! python3 -c "import cryptography" >/dev/null 2>&1; then
-  case "$PKG" in
-    apt-get) run sudo apt-get update && run sudo apt-get install -y python3-cryptography ;;
-    dnf) run sudo dnf install -y python3-cryptography ;;
-    pacman) run sudo pacman -Sy --noconfirm python-cryptography ;;
-  esac || echo "   ⚠️ Encryption component failed to install: logs fall back to plaintext with strict permissions, and status will honestly report log_encrypted=false"
-else echo "   Already present, skipping"; fi
-
-info "Installing Tailscale (skipped if present; no curl|sh)"
-if ! command -v tailscale >/dev/null; then
-  echo "   Follow the official Tailscale docs to add the official package source for your distro and install, or download the official package and verify its signature first."
-  echo "   Then re-run this script (safe to re-run; existing config will not be broken)."
-  fail "Tailscale is not installed" "this prototype does not add third-party package sources automatically" "curl is now installed: run the official Tailscale installer yourself (curl -fsSL https://tailscale.com/install.sh | sh), then re-run bash install.sh"
-else echo "   Already present, skipping"; fi
-
-info "Installing the XDBridge local core to $INSTALL_DIR"
+info "Stage 4/6: XDBridge local core -> $INSTALL_DIR"
 if [ "$DRY_RUN" = 1 ]; then
-  echo "   [dry-run] mkdir -p $INSTALL_DIR $HOME/.local/bin; cp -r $REPO_DIR/core $INSTALL_DIR/; write $HOME/.local/bin/xdbridge wrapper"
+  echo "   [dry-run] mkdir -p $INSTALL_DIR $HOME/.local/bin; cp -r $REPO_DIR/core $INSTALL_DIR/; write xdbridge + xdbridge-gateway wrappers"
 else
 mkdir -p "$INSTALL_DIR" "$HOME/.local/bin"
 cp -r "$REPO_DIR/core" "$INSTALL_DIR/"
@@ -72,74 +134,56 @@ cat > "$HOME/.local/bin/xdbridge" <<EOF
 #!/usr/bin/env bash
 PYTHONPATH="$INSTALL_DIR" exec python3 -m core.cli "\$@"
 EOF
-chmod +x "$HOME/.local/bin/xdbridge"
-fi
-
-info "Generating keys (existing keys are kept)"
-if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] create $HOME/.xdbridge/logs (700) and ed25519 key if missing"; else
+cat > "$HOME/.local/bin/xdbridge-gateway" <<EOF
+#!/usr/bin/env bash
+# SSH forced-command gateway: restricted keys can only reach the core.
+PYTHONPATH="$INSTALL_DIR" exec python3 -m core.gateway "\$@"
+EOF
+chmod +x "$HOME/.local/bin/xdbridge" "$HOME/.local/bin/xdbridge-gateway"
 mkdir -p "$HOME/.xdbridge/logs"; chmod 700 "$HOME/.xdbridge" "$HOME/.xdbridge/logs"
 [ -f "$HOME/.xdbridge/id_ed25519" ] || ssh-keygen -t ed25519 -N "" -f "$HOME/.xdbridge/id_ed25519" -C "xdbridge" >/dev/null
 chmod 600 "$HOME/.xdbridge/id_ed25519"
 fi
 
-info "Enabling services and start-on-boot"
-for svc in ssh sshd tailscaled; do
-  if systemctl is-enabled "$svc" >/dev/null 2>&1 && systemctl is-active "$svc" >/dev/null 2>&1; then
-    echo "   $svc already enabled and running, skipping"
-  elif systemctl list-unit-files "$svc.service" >/dev/null 2>&1; then
-    run sudo systemctl enable --now "$svc" 2>/dev/null || echo "   ⚠️ Failed to enable $svc at boot; check manually with: systemctl status $svc"
-  fi
-done
-
-info "Tailscale login (needs one approval click from you)"
-tailscale status >/dev/null 2>&1 || { echo "   Run: sudo tailscale up , then approve this device in your browser to join your private network."; }
-
-info "Initializing the local core and self-checking (language auto-detected from LANG/LC_ALL: zh* -> Chinese, otherwise English; override with XDBRIDGE_LANGUAGE=zh|en)"
-echo "   Current LANG=${LANG:-unset} LC_ALL=${LC_ALL:-unset}"
-if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge init; xdbridge status"; else
-if [ -n "${XDBRIDGE_LANGUAGE:-}" ]; then
-  "$HOME/.local/bin/xdbridge" init --language "$XDBRIDGE_LANGUAGE"
+info "Stage 5/6: initialize core + connection watchdog"
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge init; xdbridge status; install xdbridge-health user service";
 else
-  "$HOME/.local/bin/xdbridge" init
-fi
+if [ -n "${XDBRIDGE_LANGUAGE:-}" ]; then "$HOME/.local/bin/xdbridge" init --language "$XDBRIDGE_LANGUAGE";
+else "$HOME/.local/bin/xdbridge" init; fi
 "$HOME/.local/bin/xdbridge" status
-fi
-
-info "Installing the connection watchdog (systemd user service, no sudo): auto-detects and self-heals when toggling a proxy breaks Tailscale"
-if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] write systemd user unit xdbridge-health.service and enable it"; else
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/xdbridge-health.service" <<EOF
 [Unit]
 Description=XDBridge connection watchdog (proxy/Tailscale/SSH health + self-heal)
 After=network-online.target
-
 [Service]
 ExecStart=$HOME/.local/bin/xdbridge health --watch --interval 60
 Restart=on-failure
 RestartSec=10
-
 [Install]
 WantedBy=default.target
 EOF
 if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable --now xdbridge-health.service >/dev/null 2>&1; then
-  echo "   Watchdog started: checks every 60 seconds, logs state changes to the encrypted log, self-heals when offline (passwordless actions only)."
-  echo "   View: systemctl --user status xdbridge-health; manual check: xdbridge health; manual heal: xdbridge health --heal"
-else
-  echo "   ⚠️ User service failed to start (possibly no systemd user session). Run manually: xdbridge health --watch --interval 60"
+  echo "   Watchdog started (60s checks, passwordless self-heal only)."
+else echo "   ⚠️ User service failed to start (possibly no systemd user session). Run manually: xdbridge health --watch --interval 60"; fi
 fi
-fi
-if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge health; xdbridge pair-code"; echo "✅ Dry run complete: nothing was changed. Re-run without --dry-run to install."; exit 0; fi
-"$HOME/.local/bin/xdbridge" health || echo "   ⚠️ Connection is currently unhealthy; see the message above. Try xdbridge health --heal to recover automatically"
+
+info "Stage 6/6: diagnosis (xdbridge doctor)"
+if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] xdbridge doctor; xdbridge pair-code"; echo "✅ Dry run complete: nothing was changed."; exit 0; fi
+"$HOME/.local/bin/xdbridge" doctor || echo "   ⚠️ Doctor found items above (warn/error/not_configured) — follow each next_step; re-running install.sh is safe."
 CODE="$("$HOME/.local/bin/xdbridge" pair-code)"
 echo ""
 echo "✅ Installed. Your pairing code is: $CODE (valid for 10 minutes, single use)"
-echo "   Confirm pairing in Muse (manual step 3), then Muse can work on this machine."
-echo "   Read-only by default; dangerous commands are translated into plain language and ask you first; the Space has a one-click emergency stop."
+echo "   Confirm pairing in Muse (manual step 3). Read-only by default; dangerous commands ask first."
 echo ""
-echo "Next: let your Muse in over SSH (one manual step, never share your password):"
+echo "Next: let your Muse in over SSH with a RESTRICTED key (never share your password):"
 echo "   1) Ask your Muse for its SSH public key (one line starting with ssh-ed25519)."
-echo "   2) Paste it into authorized_keys on this machine:"
+echo "   2) Add it to authorized_keys WITH the forced-command restriction, so that key"
+echo "      can only reach the XDBridge core — no direct shell, no port forwarding:"
 echo "      mkdir -p ~/.ssh && chmod 700 ~/.ssh"
-echo "      echo '<paste Muse public key here>' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
-echo "   3) Run: sudo tailscale up   (approve this device), then tell Muse your username and Tailscale IP (tailscale ip -4)."
+echo "      echo 'restrict,command=\"$HOME/.local/bin/xdbridge-gateway\" <paste Muse public key here>' >> ~/.ssh/authorized_keys"
+echo "      chmod 600 ~/.ssh/authorized_keys"
+echo "   3) If Tailscale is not connected yet: sudo tailscale up (approve in browser),"
+echo "      then tell Muse your username and Tailscale IP (tailscale ip -4)."
 echo "   To revoke Muse later, delete that one line from ~/.ssh/authorized_keys."
+echo "   Health check anytime: xdbridge doctor"

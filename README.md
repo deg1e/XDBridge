@@ -10,10 +10,13 @@
 > However you want to play with Linux, one sentence — Muse gets it done.
 > 你想怎么玩 Linux，一句话，Muse 都能帮你搞定！
 
-**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge** 是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, AI Linux assistant, desktop customization, rice, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, AI Linux 助手, 桌面装修, 云端 Muse 操作虚拟机
+
+> ⚠️ **实验性项目 / Experimental:** XDBridge 仍在早期，未经独立安全审计；不宣称只读模式绝对无法绕过，不建议部署在生产环境或高敏感数据机器上，不要把 SSH 暴露公网。已实现与未实现的保护见「平台与已知限制」。
+> XDBridge is early and not independently security-audited; it does not claim read-only mode can never be bypassed. Not recommended for production or high-sensitivity machines; never expose SSH to the public internet. See "Supported Platforms & Limitations" for what is and is not protected.
 
 ---
 
@@ -252,8 +255,8 @@ Threat model: guards against mistakes and prompt injection, not against the owne
 
 ## Status / 状态
 
-雏形（MVP）已在真实 Kali 虚拟机与 Ubuntu 26.04 上实测：本地核心、护栏、待审批、加密日志轮转、文件备份、配对码、双语人话、连接自愈、skill、MCP 骨架、一键安装脚本、Muse 空间控制面板。
-Prototype (MVP) tested on a real Kali VM and Ubuntu 26.04: local core, guardrails, approval queue, encrypted log rotation, file backup, pairing codes, bilingual plain-language explanations, connection self-healing, skill, MCP skeleton, one-command installer, and a Muse Space control panel.
+实验性早期版本（v0.2.1）已在真实 Kali 虚拟机与 Ubuntu 26.04 上实测：本地核心、护栏、待审批、加密日志轮转、文件备份、配对码、双语人话、连接自愈、skill、MCP 骨架、一键安装脚本、Muse 空间控制面板。
+Experimental early release (v0.2.1) tested on a real Kali VM and Ubuntu 26.04: local core, guardrails, approval queue, encrypted log rotation, file backup, pairing codes, bilingual plain-language explanations, connection self-healing, skill, MCP skeleton, one-command installer, and a Muse Space control panel.
 
 ## Roadmap / 路线图
 

@@ -6,6 +6,12 @@
 - When a sudo password is genuinely needed, tell the user to **type it by hand in a terminal on their own machine** (e.g. `sudo -v`). Never type it for them and never build commands like `echo <password> | sudo -S`; the core blocks commands containing plaintext passwords outright.
 - Permissions follow the temporary-unlock duration set in the control panel (5/15/30/45/60 minutes) and auto-lock on expiry. Unlocking is not blanket approval: dangerous commands are still approved one by one.
 
+## ⛔ Hard rules: read-only and the core channel (MUST, no exceptions)
+- **You MUST run every command on the user's machine through the local core** (`xdbridge run` or the MCP tools). You MUST NOT SSH in directly and run commands outside the core — not for convenience, not because the core blocked something, not because the user asked you to hurry. A direct SSH session bypasses read-only, approvals, backups, and the encrypted log; using one to get work done is a violation even if the command itself is harmless. (SSH may be used only as the transport to reach the core, e.g. `ssh host '~/.local/bin/xdbridge run "..."'`.)
+- **When the core blocks or queues a command because read-only is on, you MUST stop and report to the user** in plain language: what was blocked, that read-only is on, and the two legitimate paths — the user turns read-only off in the panel, or approves this one command with the one-time local approval code. Then wait. You MUST NOT retry the same change through another command, another tool, or a direct connection to get around the block.
+- **A user instruction does NOT override read-only.** If the user says "just change it" while read-only is on, that is not authorization to bypass: explain the block, offer the two paths above, and only proceed after the user actually turns read-only off or approves the specific command. Read-only means read-only until the user changes the setting itself.
+- **You MUST NOT approve your own pending items** (see Approval trust below): no guessing or reading the approval code, no self-approval through any flag, panel action, or direct file access.
+
 Community open source, unofficial. XDBridge lets Muse safely operate the user's own computer/VM through the local core.
 
 ## When to use

@@ -1,7 +1,7 @@
 import argparse, json, sys, time
-from .config import load, save, home, system_info, log_dir, effective_language, set_workspace, set_read_only, CorruptFileError
+from .config import load, save, home, system_info, effective_language, set_workspace, set_read_only, CorruptFileError
 from .i18n import detect_language, t
-from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake, events, doctor
+from . import executor, logger, pair, backup, pending, activity, health, sync, keepawake, events, doctor, policy_auth, keys
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xdbridge", description="XDBridge local core (community open source, unofficial)")
@@ -11,6 +11,8 @@ def main(argv=None) -> int:
     sub.add_parser("status"); sub.add_parser("doctor", help="full install/health diagnosis: ok/warn/error/not_configured per item"); sub.add_parser("stop"); sub.add_parser("lock"); sub.add_parser("activity")
     sub.add_parser("pair-code"); sub.add_parser("backups"); sub.add_parser("pending")
     ac = sub.add_parser("approval-code", help="show the one-time approval code (local terminal only)"); ac.add_argument("id")
+    pc = sub.add_parser("policy-code", help="show the one-time policy authorization code (local terminal only)"); pc.add_argument("id")
+    rk = sub.add_parser("register-key", help="register Muse's SSH public key fingerprint for doctor (local terminal only)"); rk.add_argument("pubkey")
     ev = sub.add_parser("events", help="recent core task events"); ev.add_argument("-n", "--limit", type=int, default=50)
     ef = sub.add_parser("edit-file", help="covered file edit: core backs up, writes atomically, audits; content from stdin"); ef.add_argument("path")
     ap = sub.add_parser("approve", help="approve a pending item: locally (tty confirmation) or with the one-time --token the user read on this machine"); ap.add_argument("id"); ap.add_argument("--token", default=None)
@@ -20,7 +22,8 @@ def main(argv=None) -> int:
     l = sub.add_parser("log"); l.add_argument("--verify", action="store_true")
     l.add_argument("-n", "--limit", type=int, default=20, help="show the latest N entries (default 20)")
     l.add_argument("--offset", type=int, default=0, help="skip the latest N entries before showing (pagination)")
-    u = sub.add_parser("unlock"); u.add_argument("--minutes", type=int, default=15)
+    u = sub.add_parser("unlock", help="open the sudo unlock window; remote callers also need the user's one-time --auth-token"); u.add_argument("--minutes", type=int, default=15)
+    u.add_argument("--auth-token", default=None, help="one-time policy authorization code the user read locally (xdbridge policy-code <id>)")
     u.add_argument("--local-auth", action="store_true", help="deprecated and ignored: unlock now verifies the real sudo credential cache (run sudo -v yourself first)")
     b = sub.add_parser("backup"); b.add_argument("path")
     rs = sub.add_parser("restore"); rs.add_argument("backup_path")
@@ -29,9 +32,11 @@ def main(argv=None) -> int:
     h.add_argument("--heal", action="store_true", help="try to recover automatically when offline (passwordless actions only)")
     h.add_argument("--watch", action="store_true", help="watchdog loop: log state changes and self-heal")
     h.add_argument("--interval", type=int, default=60, help="watch check interval in seconds (minimum 5)")
-    sw = sub.add_parser("set-workspace", help="change the workspace (absolute path; created if missing)"); sw.add_argument("path")
+    sw = sub.add_parser("set-workspace", help="change the workspace (absolute path; created if missing); remote callers need the user's one-time --auth-token"); sw.add_argument("path")
+    sw.add_argument("--auth-token", default=None)
     sr = sub.add_parser("set-readonly", help="toggle read-only mode: on = writes need approval, off = ordinary workspace writes run directly (dangerous commands still need approval)")
     sr.add_argument("state", choices=["on", "off"])
+    sr.add_argument("--auth-token", default=None, help="required remotely for 'off': one-time code the user read locally")
     sy = sub.add_parser("sync", help="export one JSON snapshot (device/activity/health/pending/recent logs, bilingual) for Muse to push to the Space panel")
     sy.add_argument("-n", "--limit", type=int, default=20, help="recent log entries to include (default 20)")
     ka = sub.add_parser("keep-awake", help="prevent auto-sleep (Linux/systemd only; unsupported platforms fail explicitly)")
@@ -84,6 +89,23 @@ def _dispatch(a) -> int:
                               "error": "approval codes are shown only in a local terminal on this machine"}, ensure_ascii=False)); return 2
         code = pending.read_local_token(a.id)
         print(code or ""); return 0 if code else 2
+    elif a.cmd == "policy-code":
+        if not sys.stdin.isatty():
+            print(json.dumps({"ok": False, "error_code": "local_terminal_required",
+                              "error": "policy codes are shown only in a local terminal on this machine"}, ensure_ascii=False)); return 2
+        code = policy_auth.read_local_code(a.id)
+        print(code or ""); return 0 if code else 2
+    elif a.cmd == "register-key":
+        if not sys.stdin.isatty():
+            print(json.dumps({"ok": False, "error_code": "local_terminal_required",
+                              "error": "register Muse's key fingerprint in a local terminal on this machine"}, ensure_ascii=False)); return 2
+        try:
+            result = keys.register(a.pubkey)
+        except ValueError as e:
+            print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)); return 2
+        logger.append({"command": "register-key", "human": "registered Muse SSH key fingerprint for doctor",
+                       "source": "user", "decision": "register_key", "result": "ok"})
+        print(json.dumps({"ok": True, **result}, ensure_ascii=False))
     elif a.cmd == "events":
         for e in events.read_recent(a.limit): print(json.dumps(e, ensure_ascii=False))
     elif a.cmd == "edit-file":
@@ -122,7 +144,17 @@ def _dispatch(a) -> int:
         print(json.dumps(executor.lock(), ensure_ascii=False))
     elif a.cmd == "unlock":
         # --local-auth is accepted for compatibility but proves nothing and is
-        # ignored: unlock verifies the real sudo credential cache instead.
+        # ignored. Remote unlock needs BOTH the user's one-time policy code
+        # (intent) and the real sudo credential cache (authentication);
+        # a cached sudo credential alone is not consent to unlock remotely.
+        if a.minutes not in executor.UNLOCK_MINUTES:
+            result = executor.unlock(a.minutes, cfg)  # tier error, no state change
+            print(json.dumps(result, ensure_ascii=False)); return 2
+        gate = policy_auth.authorize(f"unlock {a.minutes}", a.auth_token)
+        if not gate["ok"]:
+            logger.append({"command": f"unlock {a.minutes}", "human": "remote unlock refused: no user policy authorization",
+                           "source": "muse", "decision": "policy_auth_refused", "result": gate["error_code"]})
+            print(json.dumps(gate, ensure_ascii=False)); return 2
         result = executor.unlock(a.minutes, cfg)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result.get("ok") else 2
@@ -140,6 +172,16 @@ def _dispatch(a) -> int:
         print(json.dumps({"paired": ok}, ensure_ascii=False)); return 0 if ok else 2
     elif a.cmd == "set-workspace":
         lang = effective_language(cfg)
+        from pathlib import Path as _P
+        _expanded = _P(a.path).expanduser()
+        if not _expanded.is_absolute() or _expanded.resolve() == _P(_expanded.resolve().anchor) or (_expanded.exists() and not _expanded.is_dir()):
+            code = "not_absolute" if not _expanded.is_absolute() else ("root_not_allowed" if _expanded.resolve() == _P(_expanded.resolve().anchor) else "not_a_dir")
+            print(t(lang, f"workspace_{code}", path=a.path), file=sys.stderr); return 2
+        gate = policy_auth.authorize(f"set-workspace {_expanded}", a.auth_token)
+        if not gate["ok"]:
+            logger.append({"command": f"set-workspace {a.path}", "human": "remote workspace change refused: no user policy authorization",
+                           "source": "muse", "decision": "policy_auth_refused", "result": gate["error_code"]})
+            print(json.dumps(gate, ensure_ascii=False)); return 2
         try:
             result = set_workspace(cfg, a.path)
         except ValueError as e:
@@ -153,6 +195,12 @@ def _dispatch(a) -> int:
                           "created": result["created"]}, ensure_ascii=False))
     elif a.cmd == "set-readonly":
         lang = effective_language(cfg)
+        if a.state == "off":
+            gate = policy_auth.authorize("set-readonly off", a.auth_token)
+            if not gate["ok"]:
+                logger.append({"command": "set-readonly off", "human": "remote read-only-off refused: no user policy authorization",
+                               "source": "muse", "decision": "policy_auth_refused", "result": gate["error_code"]})
+                print(json.dumps(gate, ensure_ascii=False)); return 2
         result = set_read_only(cfg, a.state == "on")
         message = t(lang, "readonly_changed_on" if result["new"] else "readonly_changed_off")
         logger.append({"command": f"set-readonly {a.state}", "human": message,

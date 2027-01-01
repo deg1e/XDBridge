@@ -15,14 +15,17 @@ import os, shlex, sys
 from pathlib import Path
 
 # Subcommands Muse legitimately needs over SSH. Deliberately excluded:
-# approval-code (local terminal only), init (local setup), pair-code/pair-verify
-# (local pairing), restore/backup (local recovery), set-workspace/set-readonly
-# are user decisions relayed by Muse... set-readonly IS relayed from the panel,
-# so it stays; workspace change likewise. unlock stays (core verifies the real
-# sudo credential cache itself).
+# approval-code / policy-code / register-key (local terminal only), init
+# (local setup), pair-code/pair-verify (local pairing), restore/backup
+# (local recovery). Sensitive policy changes stay reachable but are gated
+# inside the core by one-time user authorization (core/policy_auth.py):
+# set-readonly off, set-workspace and unlock are refused remotely without
+# the code the user read locally — the gateway allowlist alone never
+# authorizes weakening the core's own policy. set-readonly on, stop and
+# lock (tightening) need no code.
 ALLOWED = {"run", "status", "sync", "activity", "health", "pending", "events",
            "log", "stop", "lock", "unlock", "approve", "reject", "edit-file",
-           "backups", "set-readonly", "set-workspace", "keep-awake"}
+           "backups", "set-readonly", "set-workspace", "keep-awake", "doctor"}
 # approve over SSH is only legitimate with the one-time token the user read
 # locally; bare approve needs a local tty confirmation and is refused here.
 SHELL_META = (";", "&&", "||", "|", ">", "<", "`", "$(", "\n", "\r")
@@ -45,7 +48,7 @@ def parse_original(cmd: str) -> list[str] | None:
         return None
     if sub == "approve" and "--token" not in args:
         return None
-    if any(a.startswith("--token=") for a in args) and sub != "approve":
+    if any(a.startswith(("--token=", "--auth-token=")) for a in args) and sub != "approve":
         return None
     return [sub, *args]
 

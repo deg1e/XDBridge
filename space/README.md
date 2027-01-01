@@ -82,8 +82,8 @@ Rules:
 
 | Panel control | Request action | Muse executes | Write-back |
 |---|---|---|---|
-| Read-only toggle | `setreadonly` | `xdbridge set-readonly on\|off` | `updatereadonlystatus` |
-| Unlock slider + confirm | `requestunlock` | remind user to run `sudo -v` by hand, then `xdbridge unlock --minutes N` (core verifies the real sudo credential; refuses if absent) | `updateunlockstatus` (remaining minutes) or failure reason |
+| Read-only toggle | `setreadonly` | `on` direct; `off` needs user's one-time local policy code (`--auth-token`) | `updatereadonlystatus` (waiting-for-code shown honestly) |
+| Unlock slider + confirm | `requestunlock` | remind user to run `sudo -v` by hand, then `xdbridge unlock --minutes N --auth-token <code>` (core verifies one-time user code + real sudo credential; refuses if either absent) | `updateunlockstatus` (remaining minutes) or failure reason |
 | Cancel unlock | `cancelunlock` | `xdbridge lock` if already unlocked | `updateunlockstatus` inactive |
 | Emergency stop | `requeststop` | `xdbridge stop` immediately (kills process group + locks) | `updatestopstatus` active, activity idle |
 | Resume after stop | `clearstop` | only when user says work may resume; never re-runs stopped tasks | `updatestopstatus` inactive |

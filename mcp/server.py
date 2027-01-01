@@ -39,7 +39,7 @@ def main():
             if method == "tools/list": result = {"tools": TOOLS}
             elif method == "tools/call":
                 p = req.get("params", {}); result = {"content": [{"type": "text", "text": json.dumps(call(p["name"], p.get("arguments", {})), ensure_ascii=False)}]}
-            elif method == "initialize": result = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "xdbridge", "version": "0.1.0"}, "capabilities": {"tools": {}}}
+            elif method == "initialize": result = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "xdbridge", "version": __import__("core").__version__}, "capabilities": {"tools": {}}}
             else: result = {}
             print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}, ensure_ascii=False), flush=True)
         except Exception as e:

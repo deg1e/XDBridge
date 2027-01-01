@@ -139,4 +139,4 @@ Muse 应设置定时同步：约每 10 分钟连接核心、运行 `xdbridge syn
 
 
 ## Doctor / restricted key (v0.2.0)
-Panel health should mirror `xdbridge doctor` statuses honestly: ok / warn / error / not_configured. Not-logged-in Tailscale is not_configured (not offline/failure); unencrypted logs are warn. Muse's SSH key must be the forced-command restricted line from install.sh; an unrestricted key warning from doctor must be surfaced to the user, not hidden.
+Panel health should mirror `xdbridge doctor` statuses honestly: ok / warn / error / not_configured. Not-logged-in Tailscale is not_configured (not offline/failure); unencrypted logs are warn. Muse's SSH key must be the forced-command restricted line from install.sh, registered by fingerprint (`xdbridge register-key`); an unsafe managed-key warning from doctor must be surfaced to the user, not hidden. Panel controls that weaken policy (read-only off, unlock) only record intent: the core additionally requires the user's one-time local policy code, so the panel must show a waiting-for-local-code state and never claim the change took effect from the button alone.

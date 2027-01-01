@@ -62,10 +62,11 @@ class NewFeaturesTest(unittest.TestCase):
         from unittest import mock
         from core.cli import main
         self.assertEqual(main(["unlock", "--minutes", "10"]), 2)  # tier rejected
-        with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
-            self.assertEqual(main(["unlock", "--minutes", "15", "--local-auth"]), 2)  # flag proves nothing
-        with mock.patch.object(executor, "sudo_credential_cached", return_value=True):
-            self.assertEqual(main(["unlock", "--minutes", "15"]), 0)
+        with mock.patch.object(sys.stdin, "isatty", return_value=True):
+            with mock.patch.object(executor, "sudo_credential_cached", return_value=False):
+                self.assertEqual(main(["unlock", "--minutes", "15", "--local-auth"]), 2)  # flag proves nothing
+            with mock.patch.object(executor, "sudo_credential_cached", return_value=True):
+                self.assertEqual(main(["unlock", "--minutes", "15"]), 0)
         main(["lock"])
     def test_log_permissions_and_encryption(self):
         import stat
@@ -147,6 +148,9 @@ class LanguageActivityTest(unittest.TestCase):
 
 class SetWorkspaceTest(unittest.TestCase):
     def setUp(self):
+        from unittest import mock
+        patcher = mock.patch.object(sys.stdin, "isatty", return_value=True)
+        patcher.start(); self.addCleanup(patcher.stop)
         self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
         self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
     def test_set_workspace_creates_and_persists(self):
@@ -369,6 +373,9 @@ class ReadOnlyToggleTest(unittest.TestCase):
         for x in list(pending.list_pending()): pending.remove(x["id"])
     def test_toggle_off_allows_ordinary_write_but_not_dangerous(self):
         import io, json, contextlib
+        from unittest import mock
+        patcher = mock.patch.object(sys.stdin, "isatty", return_value=True)
+        patcher.start(); self.addCleanup(patcher.stop)
         from core.cli import main
         from core.config import load
         from core import sync
@@ -855,6 +862,111 @@ class GatewayDoctorTest(unittest.TestCase):
                 self.assertIn("summary", result)
                 for c in result["checks"]:
                     self.assertIn(c["status"], ("ok", "warn", "error", "not_configured"))
+
+
+class PolicyAuthTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def _cli(self, argv):
+        import io, contextlib
+        from core import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(argv)
+        return rc, buf.getvalue()
+    def test_remote_readonly_off_refused_without_code(self):
+        rc, out = self._cli(["set-readonly", "off"])
+        self.assertEqual(rc, 2); self.assertIn("policy_auth_required", out)
+        from core.config import load
+        self.assertTrue(load().read_only)
+    def test_valid_code_allows_once_only(self):
+        from core import policy_auth
+        rc, out = self._cli(["set-readonly", "off"])
+        aid = __import__("json").loads(out)["auth_id"]
+        code = policy_auth.read_local_code(aid)
+        rc, out = self._cli(["set-readonly", "off", "--auth-token", code])
+        self.assertEqual(rc, 0)
+        from core.config import load
+        self.assertFalse(load().read_only)
+        # reuse of the same code must fail
+        self._cli(["set-readonly", "on"])
+        rc, out = self._cli(["set-readonly", "off", "--auth-token", code])
+        self.assertEqual(rc, 2)
+    def test_expired_code_refused(self):
+        from core import policy_auth
+        req = policy_auth.request("set-readonly off")
+        code = policy_auth.read_local_code(req["id"])
+        items = policy_auth._load()
+        for x in items: x["expires_at"] = 0
+        policy_auth._save(items)
+        ok, err, _ = policy_auth.verify("set-readonly off", code)
+        self.assertFalse(ok); self.assertEqual(err, "policy_auth_expired")
+    def test_forged_and_cross_action_codes_refused(self):
+        from core import policy_auth
+        rc, out = self._cli(["set-readonly", "off", "--auth-token", "deadbeef"])
+        self.assertEqual(rc, 2)
+        req = policy_auth.request("unlock 15")
+        code = policy_auth.read_local_code(req["id"])
+        ok, err, _ = policy_auth.verify("set-readonly off", code)
+        self.assertFalse(ok)
+    def test_remote_workspace_and_unlock_gated(self):
+        rc, out = self._cli(["set-workspace", str(self.ws / "elsewhere")])
+        self.assertEqual(rc, 2); self.assertIn("policy_auth_required", out)
+        rc, out = self._cli(["unlock", "--minutes", "15"])
+        self.assertEqual(rc, 2); self.assertIn("policy_auth_required", out)
+    def test_readonly_on_and_local_tty_allowed(self):
+        rc, out = self._cli(["set-readonly", "on"])
+        self.assertEqual(rc, 0)
+        from core import policy_auth
+        self.assertTrue(policy_auth.authorize("set-readonly off", None, local_tty=True)["ok"])
+    def test_refusal_audited(self):
+        self._cli(["set-readonly", "off"])
+        entries = logger.read_all()
+        self.assertTrue(any(e.get("decision") == "policy_auth_refused" for e in entries))
+
+class KeyFingerprintDoctorTest(unittest.TestCase):
+    PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFYJAWl6+1Ndm/m6ddLfj8iyXTJ6dmnOFq0CstqlRehl renamed-comment"
+    def _audit(self, ak_lines):
+        from core import keys
+        with tempfile.TemporaryDirectory() as td:
+            ak = Path(td) / "authorized_keys"
+            ak.write_text("\n".join(ak_lines) + "\n")
+            return keys.audit_authorized_keys(ak)
+    def setUp(self):
+        from core import keys
+        keys.register(self.PUB)
+    def test_comment_without_xdbridge_still_identified_unrestricted(self):
+        audit = self._audit([self.PUB])
+        self.assertEqual(len(audit["entries"]), 1)
+        self.assertFalse(audit["entries"][0]["safe"])
+    def test_wrong_forced_command_not_safe(self):
+        audit = self._audit([f'restrict,command="/bin/bash" {self.PUB}'])
+        self.assertFalse(audit["entries"][0]["safe"])
+    def test_missing_restrict_not_safe(self):
+        audit = self._audit([f'command="/home/u/.local/bin/xdbridge-gateway" {self.PUB}'])
+        self.assertFalse(audit["entries"][0]["safe"])
+    def test_correct_restriction_safe_and_duplicates_reported(self):
+        line = f'restrict,command="/home/u/.local/bin/xdbridge-gateway" {self.PUB}'
+        audit = self._audit([line, line])
+        self.assertTrue(all(e["safe"] for e in audit["entries"]))
+        self.assertEqual(len(audit["duplicates"]), 1)
+
+class BootstrapTest(unittest.TestCase):
+    def test_safe_extract_and_traversal_refused(self):
+        import io, zipfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import bootstrap
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr("XDBridge-main/README.md", "hi")
+        with tempfile.TemporaryDirectory() as td:
+            out = bootstrap.safe_extract(buf.getvalue(), Path(td))
+            self.assertTrue((out / "README.md").exists())
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr("../evil.txt", "x")
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                bootstrap.safe_extract(buf.getvalue(), Path(td))
 
 if __name__ == "__main__":
     unittest.main()

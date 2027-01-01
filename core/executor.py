@@ -1,6 +1,6 @@
 import fcntl, os, signal, subprocess, threading, time, uuid
 from contextlib import contextmanager
-from .config import Config, load_state, save_state, update_state, effective_language, load, home
+from .config import Config, load_state, update_state, effective_language, load, home
 from .i18n import t
 from . import safety, logger, pending, activity, backup, events
 

@@ -37,11 +37,17 @@ pkg_install() { # pkg_install <apt pkgs> <dnf pkgs> <pacman pkgs>
   case "$PKG" in
     apt-get) run sudo apt-get update && run sudo apt-get install -y $1 ;;
     dnf) run sudo dnf install -y $2 ;;
-    pacman) run sudo pacman -Sy --noconfirm $3 ;;
+    # No -Sy here: refreshing the sync DB then installing selected packages
+    # is a partial upgrade, which Arch does not support and can break the
+    # system. Install against the existing DB; on failure the user runs a
+    # full `sudo pacman -Syu` themselves, then re-runs this script.
+    pacman) run sudo pacman -S --needed --noconfirm $3 ;;
     *) return 1 ;;
   esac
 }
 
+[ "$PKG" = pacman ] && echo "   ⚠️ Arch path not yet verified on a real machine; this script never does a partial upgrade (no pacman -Sy <pkg>). If installs fail with stale-DB errors, run a full sudo pacman -Syu yourself, then re-run."
+[ "$PKG" = dnf ] && echo "   ⚠️ Fedora/RHEL path not yet verified on a real machine."
 info "Stage 1/6: environment check (distro=${DISTRO_ID:-unknown} codename=${DISTRO_CODENAME:-unknown} pkg=${PKG:-none})"
 [ -n "$PKG" ] || fail "unrecognized package manager" "not a Debian/Fedora/Arch family system" "install git, curl, openssh-server, python3 and tailscale manually, then re-run"
 
@@ -94,8 +100,14 @@ else
     dnf)
       # Fedora/RHEL-family official repo. NOT yet verified on a real Fedora machine.
       echo "   ⚠️ dnf Tailscale path is implemented but not yet verified on real Fedora/Rocky."
-      if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] add official Tailscale dnf repo and install tailscale";
+      if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] ensure dnf config-manager plugin, add official Tailscale dnf repo and install tailscale";
       else
+        # config-manager comes from a plugin (dnf-plugins-core on dnf4,
+        # dnf5-plugins on dnf5); install it first if missing.
+        if ! sudo dnf config-manager --help >/dev/null 2>&1; then
+          run sudo dnf install -y dnf-plugins-core || run sudo dnf install -y dnf5-plugins \
+            || fail "dnf config-manager plugin installation failed" "plugin package unavailable" "install Tailscale manually from https://tailscale.com/download/linux , then re-run"
+        fi
         run sudo dnf config-manager --add-repo https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
           && run sudo dnf install -y tailscale \
           || fail "Tailscale installation failed" "package-source problem" "see https://tailscale.com/download/linux , then re-run"
@@ -185,5 +197,7 @@ echo "      echo 'restrict,command=\"$HOME/.local/bin/xdbridge-gateway\" <paste 
 echo "      chmod 600 ~/.ssh/authorized_keys"
 echo "   3) If Tailscale is not connected yet: sudo tailscale up (approve in browser),"
 echo "      then tell Muse your username and Tailscale IP (tailscale ip -4)."
+echo "   4) Register the key fingerprint so doctor can identify it (comment text proves nothing):"
+echo "      xdbridge register-key '<paste Muse public key line here>'"
 echo "   To revoke Muse later, delete that one line from ~/.ssh/authorized_keys."
 echo "   Health check anytime: xdbridge doctor"

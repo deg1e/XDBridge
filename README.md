@@ -136,7 +136,7 @@ XDBridge 和普通远程命令执行工具的区别，就在这里：
 This is what sets XDBridge apart from a plain remote-command tool:
 
 - Muse 负责想象和规划，命令在本地受安全策略约束 / Muse plans; commands run under local safety policies
-- 默认只读，写权限由你主动解锁 / Read-only by default; write access is opt-in
+- 默认只读，写权限由你主动解锁：只读时任何修改（文件、桌面/系统设置如 gsettings/dconf、用户服务、定时任务、git/npm/pip 配置）都进待审批，用户指令也不能绕过；只有审批通过或关闭只读才能改，读取类命令（gsettings get 等）正常放行 / Read-only by default; write access is opt-in: while read-only, every change (files, desktop/system settings such as gsettings/dconf, user services, cron, git/npm/pip config) needs approval and a user instruction alone cannot bypass it; only approval or turning read-only off allows changes, while read forms (gsettings get, etc.) pass
 - 敏感与危险操作需要你的授权，逐条审批、翻译成人话 / Sensitive and risky actions need your authorization, approved one by one in plain language
 - 改文件前自动备份（覆盖范围见已知限制），可一键还原 / Auto-backup before edits (see limitations for scope), one-click restore
 - 任务事件与执行结果全程可见，日志本地加密 + 哈希链 + 自动轮转 / Task events and results stay visible; encrypted local audit log with hash chain and rotation

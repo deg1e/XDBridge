@@ -797,5 +797,33 @@ class FinalReviewFixTest(unittest.TestCase):
                            source.rfind("\nclass "))
         self.assertTrue(source.rstrip().endswith("unittest.main()"))
 
+class ReadOnlySettingsBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = Path(_tmp) / "ws"; self.ws.mkdir(exist_ok=True)
+        self.cfg = Config(workspace=str(self.ws), assistant_name="小豆", language="zh"); save(self.cfg)
+    def test_settings_writes_need_approval_when_readonly(self):
+        for cmd in ["gsettings set org.gnome.desktop.interface gtk-theme Yaru-dark",
+                    "gsettings reset org.gnome.desktop.interface gtk-theme",
+                    "dconf write /org/gnome/desktop/interface/gtk-theme 'Yaru'",
+                    "systemctl --user enable foo", "systemctl --user start foo",
+                    "crontab -e", "git config user.name x", "npm config set registry x",
+                    "pip config set global.index-url x", "date 010100002027", "hostname newname"]:
+            self.assertEqual(safety.check(cmd, self.cfg).action, "approval", cmd)
+    def test_settings_reads_allowed_when_readonly(self):
+        for cmd in ["gsettings get org.gnome.desktop.interface gtk-theme",
+                    "dconf read /org/gnome/desktop/interface/gtk-theme",
+                    "crontab -l", "git config --get user.name", "git status",
+                    "npm config get registry", "pip list", "date", "hostname"]:
+            # allow if binary exists on this machine, else trusted-block; never approval-as-write
+            self.assertIn(safety.check(cmd, self.cfg).action, ("allow","block"), cmd)
+    def test_settings_write_allowed_when_readonly_off(self):
+        self.cfg.read_only=False
+        self.assertEqual(safety.check("gsettings set org.gnome.desktop.interface gtk-theme Yaru-dark", self.cfg).action, "allow")
+        self.assertEqual(safety.check("systemctl --user start foo", self.cfg).action, "allow")
+        self.assertEqual(safety.check("systemctl start foo", self.cfg).action, "approval")
+    def test_settings_write_allowed_when_approved(self):
+        self.assertEqual(safety.check("gsettings set a b c", self.cfg, approved=True).action, "allow")
+
+
 if __name__ == "__main__":
     unittest.main()

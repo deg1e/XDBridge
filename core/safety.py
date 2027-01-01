@@ -24,7 +24,7 @@ DANGEROUS = {
  "pip":"安装 Python 软件包","pip3":"安装 Python 软件包","npm":"安装软件包","useradd":"新建系统用户",
  "passwd":"修改密码","iptables":"修改防火墙规则","crontab":"修改定时任务","tee":"写入文件",
  "env":"查看环境变量，可能泄露密钥与令牌","printenv":"查看环境变量，可能泄露密钥与令牌","sed":"修改文件内容（带 -i 时直接改原文件）","awk":"处理文本（可能写文件）","python3":"运行 Python 代码，等于任意操作",
- "python":"运行 Python 代码，等于任意操作","bash":"打开命令行，可做任意操作","sh":"打开命令行，可做任意操作",
+ "python":"运行 Python 代码，等于任意操作","bash":"打开命令行，可做任意操作","sh":"打开命令行，可做任意操作","ln":"创建链接，可能覆盖文件","install":"复制文件并改权限","truncate":"截断文件，内容丢失","shred":"粉碎文件，无法恢复","setfacl":"修改文件访问权限","pacman":"安装或删除系统软件","dnf":"安装或删除系统软件","yum":"安装或删除系统软件","zypper":"安装或删除系统软件","apk":"安装或删除系统软件","snap":"安装或删除软件","flatpak":"安装或删除软件","brew":"安装或删除软件","gem":"安装软件包","cargo":"编译或安装软件","docker":"管理容器，能改动系统","podman":"管理容器，能改动系统","modprobe":"加载内核模块","rmmod":"卸载内核模块","sysctl":"修改内核参数","update-alternatives":"修改系统默认程序",
 }
 
 DANGEROUS_EN = {
@@ -44,6 +44,55 @@ DANGEROUS_EN = {
 # argument stays inside the workspace. Everything else in DANGEROUS still
 # needs per-command approval even with read-only off.
 WRITE_COMMANDS = {"touch", "mkdir", "cp", "mv"}
+# Settings/state-changing commands (v0.1.2 read-only boundary): read forms
+# are allowlisted, write forms are ordinary writes -- approval while
+# read-only is on, allowed when the user turns read-only off. A user
+# instruction alone never bypasses read-only; only approval or turning
+# read-only off does.
+SETTINGS_WRITE = {"gsettings","dconf","xfconf-query","kwriteconfig5","kwriteconfig6","defaults","gio","timedatectl","hostnamectl","localectl","nmcli","sysctl"}
+def _sub(argv):
+    return [a for a in argv[1:] if not a.startswith("-")]
+def settings_kind(argv):
+    """Return 'read', 'write', or None for settings-style commands."""
+    if not argv: return None
+    cmd=Path(argv[0]).name; args=argv[1:]; sub=_sub(argv)
+    first=sub[0] if sub else ""
+    if cmd=="gsettings":
+        return "read" if first in ("get","list-schemas","list-keys","list-recursively","list-children","range","describe") else "write" if first in ("set","reset") else "write"
+    if cmd=="dconf":
+        return "read" if first in ("read","list","dump","watch") else "write"
+    if cmd=="xfconf-query":
+        return "write" if any(a in ("-s","--set","-r","--reset","-n","--create") for a in args) else "read"
+    if cmd in ("kwriteconfig5","kwriteconfig6"): return "write"
+    if cmd=="defaults":
+        return "read" if first in ("read","read-type","find","domains") else "write"
+    if cmd=="gio":
+        return "write" if first in ("set","remove","trash","move","copy","mkdir","rename") else "read" if first in ("info","list","cat","mime") else "write"
+    if cmd=="systemctl":
+        read=("status","is-active","is-enabled","is-failed","show","list-units","list-unit-files","list-timers","cat","get-default")
+        return "read" if first in read else "write"
+    if cmd=="crontab":
+        return "read" if "-l" in args else "write"
+    if cmd=="git":
+        if first=="config":
+            return "read" if any(a in ("--get","--get-all","--list","-l","--get-regexp") for a in args) else "write"
+        return "read" if first in ("status","log","diff","show","rev-parse","ls-files") and not any(a in ("-D","-d","--delete","add","remove","set-url") for a in args) else None
+    if cmd in ("npm","pip","pip3","yarn","pnpm"):
+        if first=="config":
+            return "read" if len(sub)>1 and sub[1] in ("get","list","ls") else "write"
+        return "read" if first in ("list","ls","show","view","info","outdated","freeze") else None
+    if cmd in ("timedatectl","hostnamectl","localectl"):
+        return "read" if first in ("","status","show") else "write"
+    if cmd=="nmcli":
+        return "write" if any(a in ("modify","add","delete","up","down","connect","disconnect","set") for a in sub) else "read"
+    if cmd=="sysctl":
+        return "write" if any(a in ("-w","--write","-p","--load","--system") or "=" in a for a in args) else "read"
+    if cmd=="date":
+        return "write" if sub else "read"
+    if cmd=="hostname":
+        return "write" if sub else "read"
+    return None
+
 # XB-03: command identity. Only these directories are trusted for resolving
 # argv[0]; a same-named binary in the workspace or a polluted PATH must never
 # impersonate an allowlisted command.
@@ -149,7 +198,11 @@ def humanize(argv: list[str], assistant_name: str = "Muse", language: str = "zh"
     if cmd in DANGEROUS:
         desc = DANGEROUS[cmd] if language == "zh" else DANGEROUS_EN.get(cmd, DANGEROUS[cmd])
         return t(language, "human_dangerous", name=assistant_name, desc=desc, cmd=joined)
-    if cmd in ALLOWLIST: return t(language, "human_readonly", name=assistant_name, cmd=joined)
+    kind=settings_kind(argv)
+    if kind=="write":
+        desc="修改系统/桌面设置" if language=="zh" else "change system/desktop settings"
+        return t(language, "human_dangerous", name=assistant_name, desc=desc, cmd=joined)
+    if cmd in ALLOWLIST or kind=="read": return t(language, "human_readonly", name=assistant_name, cmd=joined)
     return t(language, "human_unknown", name=assistant_name, cmd=joined)
 
 def _path_ok(arg: str, workspace: Path) -> bool:
@@ -183,6 +236,18 @@ def check(command: str, cfg: Config, approved: bool = False, unlock_active: bool
         return Decision("allow", t(lang, "unlocked_approved"), human, argv)
     if cmd in ALLOWLIST and not resolved and not has_meta:
         return Decision("block", t(lang, "command_not_trusted"), human, [])
+    kind=settings_kind(argv)
+    if kind=="write" and not has_meta:
+        if approved: return Decision("allow", t(lang, "approved_once"), human, argv)
+        if cfg.read_only: return Decision("approval", t(lang, "readonly_dangerous"), human, argv)
+        # System-level service/kernel changes still need per-command approval
+        # even with read-only off; user settings/desktop changes do not.
+        if cmd=="sysctl" or (cmd=="systemctl" and "--user" not in argv):
+            return Decision("approval", t(lang, "dangerous_approval"), human, argv)
+        return Decision("allow", t(lang, "write_allowed"), human, argv)
+    if kind=="read" and not has_meta:
+        if not resolved: return Decision("block", t(lang, "command_not_trusted"), human, [])
+        return Decision("allow", t(lang, "allowlist_readonly"), human, argv)
     if cmd in ALLOWLIST and not has_meta:
         if any(a in FORBIDDEN_FLAGS for a in argv[1:]):
             return Decision("approval", t(lang, "dangerous_flag"), human, argv)

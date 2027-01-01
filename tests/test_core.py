@@ -422,6 +422,23 @@ class GptReviewFixTest(unittest.TestCase):
         evil = self.ws / "echo"; evil.write_text("#!/bin/sh\necho PWNED\n"); evil.chmod(0o755)
         r = executor.run("echo ok", self.cfg)
         self.assertEqual(r["stdout"].strip(), "ok"); evil.unlink()
+    def test_ubuntu_rust_coreutils_symlink_allowed(self):
+        # Ubuntu 26.04: /usr/bin/echo -> ../lib/cargo/bin/coreutils/echo
+        from unittest import mock
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); bindir = td/"usr"/"bin"; libdir = td/"usr"/"lib"/"cargo"/"bin"/"coreutils"
+            bindir.mkdir(parents=True); libdir.mkdir(parents=True)
+            real = libdir/"echo"; real.write_text("#!/bin/sh\necho hi\n"); real.chmod(0o755)
+            (bindir/"echo").symlink_to(real)
+            evil = td/"evil"; evil.write_text("#!/bin/sh\necho PWNED\n"); evil.chmod(0o755)
+            (bindir/"ls").symlink_to(evil)
+            with mock.patch.object(safety, "TRUSTED_DIRS", (str(bindir),)), \
+                 mock.patch.object(safety, "TRUSTED_PATH", str(bindir)), \
+                 mock.patch.object(safety, "SYSTEM_TARGET_DIRS", (str(td/"usr"/"lib"),)), \
+                 mock.patch.object(safety, "_is_system_owned", return_value=True):
+                self.assertEqual(safety.resolve_command("echo"), str(bindir/"echo"))
+                self.assertIsNone(safety.resolve_command("ls"))  # escape to non-system target refused
     def test_xb01_sudo_credential_missing_fast_fail(self):
         from unittest import mock
         import time as _t

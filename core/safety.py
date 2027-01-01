@@ -49,15 +49,27 @@ WRITE_COMMANDS = {"touch", "mkdir", "cp", "mv"}
 # impersonate an allowlisted command.
 TRUSTED_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 TRUSTED_PATH = ":".join(TRUSTED_DIRS)
+# Ubuntu 26.04 Rust coreutils: /usr/bin/echo -> ../lib/cargo/bin/coreutils/echo.
+# A symlink that itself lives in a trusted dir may resolve into these system
+# library dirs, provided the target is system-owned (root, not group/other
+# writable). Workspace/PATH plants still never resolve: which() only searches
+# TRUSTED_DIRS, and targets outside trusted+system dirs are refused.
+SYSTEM_TARGET_DIRS = ("/usr/lib", "/lib", "/usr/libexec", "/libexec")
+def _is_system_owned(path: str) -> bool:
+    try: st = os.stat(path)
+    except OSError: return False
+    return st.st_uid == 0 and not (st.st_mode & 0o022)
 def resolve_command(name: str) -> str | None:
-    """Resolve a bare command name to an absolute path inside TRUSTED_DIRS only."""
+    """Resolve a bare command name via TRUSTED_DIRS only; symlink targets must
+    stay in trusted dirs or system-owned library dirs (Rust coreutils)."""
     if not name or "/" in name: return None
     found = shutil.which(name, path=TRUSTED_PATH)
     if not found: return None
+    if os.path.dirname(found) not in TRUSTED_DIRS: return None
     rp = str(Path(found).resolve())
-    # The resolved target must also live in a trusted dir (symlink escape check),
-    # except usrmerge symlinks /bin->/usr/bin which resolve inside anyway.
     if any(rp == d or rp.startswith(d + "/") for d in TRUSTED_DIRS): return found
+    if any(rp.startswith(d + "/") for d in SYSTEM_TARGET_DIRS) and _is_system_owned(rp):
+        return found
     return None
 def clean_env(base=None) -> dict:
     """Sanitized environment for execution: trusted PATH, no loader/interpreter

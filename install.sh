@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # XDBridge one-click install (early prototype, auditable). Community open source, unofficial, MIT.
-# Usage: git clone <repo> && cd XDBridge && ./install.sh
+# Usage: git clone <repo> && cd XDBridge && bash install.sh  (bash, not ./, so a lost exec bit never blocks install)
 # No curl | sh: download the repository first, read the script, then run it.
 # Three steps you must do yourself (cannot be automated, for safety):
 #   1) Enter your sudo password once (the script never stores it)
@@ -11,8 +11,8 @@ DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) echo "Usage: ./install.sh [--dry-run]"; echo "  --dry-run  print every step without changing the system"; exit 0 ;;
-    *) echo "❌ Unknown option: $arg"; echo "   Next step: run ./install.sh --help"; exit 1 ;;
+    -h|--help) echo "Usage: bash install.sh [--dry-run]"; echo "  --dry-run  print every step without changing the system"; exit 0 ;;
+    *) echo "❌ Unknown option: $arg"; echo "   Next step: run bash install.sh --help"; exit 1 ;;
   esac
 done
 run() { if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] $*"; else "$@"; fi; }
@@ -25,6 +25,17 @@ info "Preflight system check"
 command -v python3 >/dev/null || fail "python3 not found" "Python 3 is not installed" "install python3 with your package manager, then re-run this script (safe to re-run)"
 if command -v apt-get >/dev/null; then PKG="apt-get"; elif command -v dnf >/dev/null; then PKG="dnf"; elif command -v pacman >/dev/null; then PKG="pacman"; else fail "unrecognized package manager" "not a Debian/Fedora/Arch family system" "install openssh-server and tailscale manually, then re-run"; fi
 echo "   Package manager: $PKG"
+
+info "Installing base dependencies curl/git/ca-certificates (skipped if present)"
+MISSING=""
+for dep in curl git; do command -v "$dep" >/dev/null || MISSING="$MISSING $dep"; done
+if [ -n "$MISSING" ]; then
+  case "$PKG" in
+    apt-get) run sudo apt-get update && run sudo apt-get install -y curl git ca-certificates ;;
+    dnf) run sudo dnf install -y curl git ca-certificates ;;
+    pacman) run sudo pacman -Sy --noconfirm curl git ca-certificates ;;
+  esac || fail "base dependency installation failed" "network or package-source problem" "check your network, then re-run bash install.sh"
+else echo "   Already present, skipping"; fi
 
 info "Installing OpenSSH server (skipped if present)"
 if ! command -v sshd >/dev/null && [ ! -x /usr/sbin/sshd ]; then
@@ -48,7 +59,7 @@ info "Installing Tailscale (skipped if present; no curl|sh)"
 if ! command -v tailscale >/dev/null; then
   echo "   Follow the official Tailscale docs to add the official package source for your distro and install, or download the official package and verify its signature first."
   echo "   Then re-run this script (safe to re-run; existing config will not be broken)."
-  fail "Tailscale is not installed" "this prototype does not add third-party package sources automatically" "install it manually as described above, then re-run ./install.sh"
+  fail "Tailscale is not installed" "this prototype does not add third-party package sources automatically" "curl is now installed: run the official Tailscale installer yourself (curl -fsSL https://tailscale.com/install.sh | sh), then re-run bash install.sh"
 else echo "   Already present, skipping"; fi
 
 info "Installing the XDBridge local core to $INSTALL_DIR"
@@ -124,3 +135,11 @@ echo ""
 echo "✅ Installed. Your pairing code is: $CODE (valid for 10 minutes, single use)"
 echo "   Confirm pairing in Muse (manual step 3), then Muse can work on this machine."
 echo "   Read-only by default; dangerous commands are translated into plain language and ask you first; the Space has a one-click emergency stop."
+echo ""
+echo "Next: let your Muse in over SSH (one manual step, never share your password):"
+echo "   1) Ask your Muse for its SSH public key (one line starting with ssh-ed25519)."
+echo "   2) Paste it into authorized_keys on this machine:"
+echo "      mkdir -p ~/.ssh && chmod 700 ~/.ssh"
+echo "      echo '<paste Muse public key here>' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+echo "   3) Run: sudo tailscale up   (approve this device), then tell Muse your username and Tailscale IP (tailscale ip -4)."
+echo "   To revoke Muse later, delete that one line from ~/.ssh/authorized_keys."

@@ -10,7 +10,7 @@
 > However you want to play with Linux, one sentence — Muse gets it done.
 > 你想怎么玩 Linux，一句话，Muse 都能帮你搞定！
 
-**XDBridge**是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
+**XDBridge**（XD = 小豆 / Xiaodou）是社区开源工具，**非官方**，与 Meta / Muse 官方无关。MIT 协议。
 XDBridge is a community open-source project, **unofficial**, not affiliated with Meta or Muse. MIT License.
 
 **Keywords / 关键词:** Muse, AI agent, AI Linux assistant, desktop customization, rice, remote control own computer, SSH, Tailscale, Linux, VM, virtual machine, MCP, skill, control panel, 云端 agent 操作本地电脑, AI Linux 助手, 桌面装修, 云端 Muse 操作虚拟机
@@ -196,11 +196,11 @@ Muse will find this repo, download it, read the skill, and walk you through pair
 Or install manually, only on the machine you want operated:
 
 ```bash
-git clone https://github.com/deg1e/XDBridge.git && cd XDBridge && ./install.sh
+git clone https://github.com/deg1e/XDBridge.git && cd XDBridge && bash install.sh
 ```
 
-先预览不执行：`./install.sh --dry-run` 只打印将要做的每一步，不改动系统。
-Preview first: `./install.sh --dry-run` prints every step without changing the system.
+先预览不执行：`bash install.sh --dry-run` 只打印将要做的每一步，不改动系统。
+Preview first: `bash install.sh --dry-run` prints every step without changing the system.
 
 你只需亲自做三步：输一次 sudo 密码、点 Tailscale 登录批准、点 Muse 侧配对确认。
 You only do three things yourself: enter the sudo password once, approve the Tailscale login, confirm pairing in Muse.
@@ -209,8 +209,8 @@ You only do three things yourself: enter the sudo password once, approve the Tai
 
 ## Supported Platforms & Limitations / 平台与已知限制
 
-**平台 / Platforms:** 目标机为 Linux（物理机或虚拟机均可）；已在真实 Kali 虚拟机上实测。安装脚本以 apt 系为主，dnf / pacman 未经充分验证。单设备。
-Target: Linux, bare metal or VM; tested on a real Kali VM. The installer is apt-first; dnf/pacman paths are not yet well verified. Single device for now.
+**平台 / Platforms:** 目标机为 Linux（物理机或虚拟机均可）；已在真实 Kali 虚拟机与 Ubuntu 26.04 上实测。安装脚本以 apt 系为主，dnf / pacman 未经充分验证。单设备。
+Target: Linux, bare metal or VM; tested on a real Kali VM and Ubuntu 26.04. The installer is apt-first; dnf/pacman paths are not yet well verified. Single device for now.
 
 - **审批信任**：Space 面板按钮无法产生核心可验证的用户授权（面板在云端，核心无法区分是人还是模型点的）。危险命令审批走本地可信通道：核心生成一次性审批码（哈希存储、绑定命令、30 分钟过期），用户在本机终端 `xdbridge approve <id>` 确认，或 `xdbridge approval-code <id>` 看码后告诉 Muse。Muse 无码不能自批。
   **Approval trust**: a Space panel button cannot mint a core-verifiable authorization. Dangerous commands need the local one-time approval code (hash-stored, command-bound, 30-min expiry): approve locally with `xdbridge approve <id>`, or read `xdbridge approval-code <id>` and give the code to Muse. Without it, Muse cannot self-approve.
@@ -241,8 +241,8 @@ Threat model: guards against mistakes and prompt injection, not against the owne
 
 ## Status / 状态
 
-雏形（MVP）已在真实 Kali 虚拟机上实测：本地核心、护栏、待审批、加密日志轮转、文件备份、配对码、双语人话、连接自愈、skill、MCP 骨架、一键安装脚本、Muse 空间控制面板。
-Prototype (MVP) tested on a real Kali VM: local core, guardrails, approval queue, encrypted log rotation, file backup, pairing codes, bilingual plain-language explanations, connection self-healing, skill, MCP skeleton, one-command installer, and a Muse Space control panel.
+雏形（MVP）已在真实 Kali 虚拟机与 Ubuntu 26.04 上实测：本地核心、护栏、待审批、加密日志轮转、文件备份、配对码、双语人话、连接自愈、skill、MCP 骨架、一键安装脚本、Muse 空间控制面板。
+Prototype (MVP) tested on a real Kali VM and Ubuntu 26.04: local core, guardrails, approval queue, encrypted log rotation, file backup, pairing codes, bilingual plain-language explanations, connection self-healing, skill, MCP skeleton, one-command installer, and a Muse Space control panel.
 
 ## Roadmap / 路线图
 
